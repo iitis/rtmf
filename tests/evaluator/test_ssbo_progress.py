@@ -166,3 +166,117 @@ class TestSSBOProgressCallback:
         assert calls
         assert len(history) == 3
         assert best_y < 0.25
+
+
+class TestSSBOOptimThreshold:
+    """The optimization target stops the run as soon as it is reached."""
+
+    def test_target_already_met_by_the_design_of_experiments_stops_at_once(
+        self,
+    ) -> None:
+        calls: list[np.ndarray] = []
+
+        def _recording_callback(x: np.ndarray) -> tuple[float, np.ndarray]:
+            calls.append(x)
+            return _quadratic_callback(x)
+
+        ssbo = SSBO(
+            evaluation_callback=_recording_callback,
+            bounds=[(0.0, 1.0)],
+            kmax=5,
+            lhs_candidates=64,
+            optim_threshold=0.25,
+        )
+        ssbo.set_initial_samples(*_initial_samples())
+
+        best_x, best_y, history = ssbo.optimize()
+
+        # The best initial sample is 0.25, so the target is met before the
+        # first candidate is simulated.
+        assert calls == []
+        assert history == []
+        assert best_y == pytest.approx(0.25)
+        assert ssbo.stopped_early is True
+        assert ssbo.stop_iteration == 0
+
+    def test_target_reached_mid_run_stops_before_the_last_iterations(self) -> None:
+        calls: list[np.ndarray] = []
+
+        def _recording_callback(x: np.ndarray) -> tuple[float, np.ndarray]:
+            calls.append(x)
+            return _quadratic_callback(x)
+
+        ssbo = SSBO(
+            evaluation_callback=_recording_callback,
+            bounds=[(0.0, 1.0)],
+            kmax=5,
+            lhs_candidates=64,
+            optim_threshold=0.1,
+        )
+        ssbo.set_initial_samples(*_initial_samples())
+
+        best_x, best_y, history = ssbo.optimize()
+
+        assert calls, "the optimizer did not evaluate anything"
+        # Fewer iterations than the maximum the run was allowed to use.
+        assert len(history) < 6
+        assert ssbo.stopped_early is True
+        assert ssbo.stop_iteration == len(history)
+        assert best_y <= 0.1
+
+    def test_without_a_target_every_iteration_is_run(self) -> None:
+        calls: list[np.ndarray] = []
+
+        def _recording_callback(x: np.ndarray) -> tuple[float, np.ndarray]:
+            calls.append(x)
+            return _quadratic_callback(x)
+
+        ssbo = SSBO(
+            evaluation_callback=_recording_callback,
+            bounds=[(0.0, 1.0)],
+            kmax=3,
+            lhs_candidates=64,
+        )
+        ssbo.set_initial_samples(*_initial_samples())
+
+        ssbo.optimize()
+
+        assert ssbo.stopped_early is False
+        assert ssbo.stop_iteration is None
+        assert calls
+
+    def test_target_that_is_never_met_runs_every_iteration(self) -> None:
+        ssbo = SSBO(
+            evaluation_callback=_quadratic_callback,
+            bounds=[(0.0, 1.0)],
+            kmax=3,
+            lhs_candidates=64,
+            optim_threshold=-1.0,
+        )
+        ssbo.set_initial_samples(*_initial_samples())
+
+        _, _, history = ssbo.optimize()
+
+        assert ssbo.stopped_early is False
+        assert ssbo.stop_iteration is None
+        # kmax is inclusive, so kmax=3 yields four iterations.
+        assert len(history) == 4
+
+    def test_a_second_run_resets_the_early_stop_flags(self) -> None:
+        ssbo = SSBO(
+            evaluation_callback=_quadratic_callback,
+            bounds=[(0.0, 1.0)],
+            kmax=2,
+            lhs_candidates=64,
+            optim_threshold=0.25,
+        )
+        ssbo.set_initial_samples(*_initial_samples())
+
+        ssbo.optimize()
+        assert ssbo.stopped_early is True
+
+        ssbo.optim_threshold = None
+        ssbo.optimize()
+
+        assert ssbo.stopped_early is False
+        assert ssbo.stop_iteration is None

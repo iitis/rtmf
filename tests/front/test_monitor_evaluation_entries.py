@@ -69,13 +69,13 @@ def test_monitor_shows_one_card_per_evaluation():
     assert "Model A" in body
 
 
-def test_monitor_links_evaluation_card_to_evaluation_detail():
+def test_monitor_links_evaluation_card_to_evaluation_monitor():
     usecases = _FakeUseCases(evaluations=[_evaluation()])
     with _installed(usecases):
         response = app.test_client().get("/simulation_monitor")
 
     body = response.get_data(as_text=True)
-    assert "/evaluations/eval-1" in body
+    assert "/evaluations/eval-1/monitor" in body
 
 
 def test_monitor_shows_evaluation_progress_in_running_column():

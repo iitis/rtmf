@@ -49,3 +49,4 @@ class UploadMatrixRequestSchema(BaseModel):
 
 class GeneratedMatrixFileResponseSchema(BaseModel):
     matrix_url: str
+    matrix_rows: int = 0

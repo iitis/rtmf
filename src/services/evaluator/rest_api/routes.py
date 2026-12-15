@@ -8,6 +8,7 @@ from services.evaluator.core.errors import (
     EvaluationNotComplete,
     EvaluationNotFound,
     EvaluatorError,
+    ValidationError,
 )
 from services.evaluator.core.ports import EvaluatorPort
 from services.evaluator.rest_api.schemas import (
@@ -32,7 +33,15 @@ def create_router(port: EvaluatorPort) -> APIRouter:
         lhs_candidates: int = Form(1500),
         random_state: int = Form(42),
         number_of_repetitions: int = Form(128),
+        sample_size: int = Form(128),
         aggregation: str | None = Form(None),
+        importance_method: str = Form("sensitivity"),
+        repetition_aggregation: str = Form("mean"),
+        repetition_percentile: float = Form(90.0),
+        mcf_threshold: float | None = Form(None),
+        mcf_direction: str = Form("greater"),
+        mcf_alpha: float = Form(0.05),
+        optim_threshold: float | None = Form(None),
         config_file: UploadFile | None = File(None),
     ) -> EvaluateResponseSchema:
         problem = None
@@ -49,8 +58,16 @@ def create_router(port: EvaluatorPort) -> APIRouter:
                 lhs_candidates=lhs_candidates,
                 random_state=random_state,
                 number_of_repetitions=number_of_repetitions,
+                sample_size=sample_size,
                 problem=problem,
                 aggregation=aggregation,
+                importance_method=importance_method,
+                repetition_aggregation=repetition_aggregation,
+                repetition_percentile=repetition_percentile,
+                mcf_threshold=mcf_threshold,
+                mcf_direction=mcf_direction,
+                mcf_alpha=mcf_alpha,
+                optim_threshold=optim_threshold,
             )
         except EvaluatorError as e:
             raise _to_http_exception(e)
@@ -105,6 +122,11 @@ def create_router(port: EvaluatorPort) -> APIRouter:
             best_params=progress.best_params,
             best_value=progress.best_value,
             important_parameters=progress.important_parameters,
+            importance_method=progress.importance_method,
+            output_column=progress.output_column,
+            aggregation=progress.aggregation,
+            config=progress.config,
+            problem=progress.problem,
             ssbo_history=progress.ssbo_history,
             jobs_submitted=progress.jobs_submitted,
             jobs_by_stage=progress.jobs_by_stage,
@@ -134,6 +156,11 @@ def _to_http_exception(error: EvaluatorError) -> HTTPException:
     if isinstance(error, EvaluationNotFound):
         return HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+    if isinstance(error, ValidationError):
+        return HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
         )
     if isinstance(error, EvaluationNotComplete):

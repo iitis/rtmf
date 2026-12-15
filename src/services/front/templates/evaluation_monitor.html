@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Evaluation Monitor{% endblock %}
+
+{% block content %}
+{% if is_running %}
+  <meta http-equiv="refresh" content="5">
+{% endif %}
+
+<div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-4">
+  <div>
+    <h1 class="mb-1">Evaluation Monitor</h1>
+    <p class="text-muted mb-0">Evaluation <code>{{ evaluation_id }}</code></p>
+  </div>
+  <div class="d-flex align-items-center gap-2">
+    {% if status %}
+      <span class="badge bg-{{ badge_class }}">{{ status_label }}</span>
+    {% endif %}
+    <a href="{{ url_for('onEvaluationDetails', evaluation_id=evaluation_id) }}"
+       class="btn btn-outline-primary btn-sm">Summary</a>
+    <a href="{{ url_for('onSimulationMonitor') }}"
+       class="btn btn-outline-secondary btn-sm">Back to Monitor</a>
+  </div>
+</div>
+
+{% if error_message %}
+  <div class="alert alert-danger" role="alert">{{ error_message }}</div>
+{% endif %}
+
+<div class="row g-3">
+  <!-- Waiting -->
+  <div class="col-lg-4">
+    <div class="card h-100 shadow-sm">
+      <div class="card-header d-flex align-items-center justify-content-between">
+        <span>Waiting</span>
+        <span class="badge bg-secondary">{{ waiting_total }}</span>
+      </div>
+      <div class="list-group list-group-flush">
+        {% if waiting_jobs %}
+          {% for job in waiting_jobs %}
+            <a href="{{ job.link }}"
+               class="list-group-item list-group-item-action list-group-item-secondary"
+               title="Queued — click for sub-jobs">
+              <div class="d-flex justify-content-between align-items-center gap-2">
+                <span class="text-body">{{ job.name }}</span>
+                <span class="badge bg-{{ job.badge_class }}">{{ job.status_label }}</span>
+              </div>
+              {% if job.created_at and job.created_at != '-' %}
+                <small class="text-muted">{{ job.created_at }}</small>
+              {% endif %}
+            </a>
+          {% endfor %}
+        {% else %}
+          <div class="list-group-item text-muted">No jobs waiting.</div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <!-- Running -->
+  <div class="col-lg-4">
+    <div class="card h-100 shadow-sm">
+      <div class="card-header d-flex align-items-center justify-content-between">
+        <span>Running</span>
+        <span class="badge bg-warning text-dark">{{ running_total }}</span>
+      </div>
+      <div class="list-group list-group-flush">
+        {% if running_jobs %}
+          {% for job in running_jobs %}
+            <a href="{{ job.link }}"
+               class="list-group-item list-group-item-action list-group-item-warning"
+               title="In progress — click for sub-jobs">
+              <div class="d-flex justify-content-between align-items-center gap-2">
+                <span class="text-body">{{ job.name }}</span>
+                <span class="badge bg-{{ job.badge_class }}">{{ job.status_label }}</span>
+              </div>
+              {% if job.created_at and job.created_at != '-' %}
+                <small class="text-muted">{{ job.created_at }}</small>
+              {% endif %}
+            </a>
+          {% endfor %}
+        {% else %}
+          <div class="list-group-item text-muted">No jobs running.</div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <!-- Finished -->
+  <div class="col-lg-4">
+    <div class="card h-100 shadow-sm">
+      <div class="card-header d-flex align-items-center justify-content-between">
+        <span>Finished</span>
+        <span class="badge bg-secondary">{{ finished_total }}</span>
+      </div>
+      <div class="list-group list-group-flush">
+        {% if finished_jobs %}
+          {% for job in finished_jobs %}
+            {% set row_class =
+              'list-group-item-success' if job.success is true else
+              'list-group-item-danger' if job.success is false else
+              'list-group-item-secondary' %}
+            <a href="{{ job.link }}"
+               class="list-group-item list-group-item-action {{ row_class }}"
+               title="Completed — click for sub-jobs">
+              <div class="d-flex justify-content-between align-items-center gap-2">
+                <span class="text-body">{{ job.name }}</span>
+                <span class="badge bg-{{ job.badge_class }}">{{ job.status_label }}</span>
+              </div>
+              {% if job.created_at and job.created_at != '-' %}
+                <small class="text-muted">{{ job.created_at }}</small>
+              {% endif %}
+            </a>
+          {% endfor %}
+        {% else %}
+          <div class="list-group-item text-muted">No jobs finished yet.</div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

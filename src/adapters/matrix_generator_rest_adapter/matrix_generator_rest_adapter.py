@@ -218,7 +218,12 @@ def _parse_generated_matrix_file(payload: Any) -> GeneratedMatrixFile:
         raise MatrixGeneratorInvalidResponse(
             "Matrix Generator response missing non-empty 'matrix_url'"
         )
-    return GeneratedMatrixFile(matrix_url=matrix_url)
+    matrix_rows = payload.get("matrix_rows", 0)
+    if not isinstance(matrix_rows, int) or isinstance(matrix_rows, bool):
+        raise MatrixGeneratorInvalidResponse(
+            "Matrix Generator response has an invalid 'matrix_rows' value"
+        )
+    return GeneratedMatrixFile(matrix_url=matrix_url, matrix_rows=matrix_rows)
 
 
 def _format_http_error(

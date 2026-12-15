@@ -254,9 +254,7 @@ class SlurmJobsScheduler(JobsSchedulerPort):
             base_workdir=self.__workdir,
             simulator_path=self.__simulator_path,
         )
-        extra_job_fields: dict[str, str] = {}
-        if subjobs > 1:
-            extra_job_fields["array"] = f"0-{subjobs - 1}"
+        extra_job_fields: dict[str, str] = {"array": f"0-{subjobs - 1}"}
         payload = self._builder.build_payload(
             name=f"{self.__job_name_prefix}-array",
             tasks=1,

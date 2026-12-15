@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import math
 import tempfile
 import threading
 import time
@@ -15,9 +16,22 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from use_case_contracts.constants import (
+    DEFAULT_MCF_ALPHA,
+    DEFAULT_MCF_DIRECTION,
+    DEFAULT_REPETITION_AGGREGATION,
+    DEFAULT_REPETITION_PERCENTILE,
+    IMPORTANCE_METHOD_MONTE_CARLO_FILTERING,
+    IMPORTANCE_METHOD_SENSITIVITY,
+    REPETITION_AGGREGATION_PERCENTILE,
+    SUPPORTED_IMPORTANCE_METHODS,
+    SUPPORTED_MCF_DIRECTIONS,
+    SUPPORTED_REPETITION_AGGREGATIONS,
+)
 from use_case_contracts.dtos import (
     MatrixParameterDefinition,
     ParamType,
+    ResultRef,
     SimulatorDetails,
     SimulatorSummary,
 )
@@ -31,13 +45,22 @@ from use_case_contracts.ports import (
     ResultsRepositoryPort,
     SimulatorRepository,
 )
+from use_case_contracts.repetition_aggregation import (
+    aggregate_repetitions,
+    resolve_repetition_aggregation,
+)
 
 from services.evaluator.core.dto import (
     EvaluationProgress,
     EvaluationResultResponse,
     EvaluationSummary,
 )
-from services.evaluator.core.errors import EvaluationNotFound, EvaluationNotComplete
+from services.evaluator.core.errors import (
+    EvaluationFailed,
+    EvaluationNotFound,
+    EvaluationNotComplete,
+    ValidationError,
+)
 from services.evaluator.core.ports import EvaluatorPort, EvaluationsStorePort
 from services.evaluator.core.ssbo import SSBO
 
@@ -56,6 +79,7 @@ class _EvaluationState:
     best_value: float | None = None
     output_column: str | None = None
     aggregation: str | None = None
+    importance_method: str = IMPORTANCE_METHOD_SENSITIVITY
     problem: dict | None = None
     important_parameters: list[str] | None = None
     config: dict | None = None
@@ -85,6 +109,21 @@ def _result_from_dict(raw: Any) -> EvaluationResultResponse | None:
         status=raw.get("status", ""),
         details=raw.get("details"),
     )
+
+
+def _parameter_type_value(param_type: Any) -> str | None:
+    if param_type is None:
+        return None
+    value = getattr(param_type, "value", param_type)
+    normalized = str(value).strip().lower()
+    return normalized or None
+
+
+def _is_timeseries_parameter_type(param_type: Any) -> bool:
+    value = _parameter_type_value(param_type)
+    if value is None:
+        return False
+    return value.endswith("_ts") or "timeseries" in value.replace(" ", "")
 
 
 def _serialize_input_value(param: Any, value: object) -> str:
@@ -169,9 +208,28 @@ class EvaluatorService(EvaluatorPort):
         lhs_candidates: int = 1500,
         random_state: int = 42,
         number_of_repetitions: int = 128,
+        sample_size: int = 128,
         problem: dict | None = None,
         aggregation: str | None = None,
+        importance_method: str = IMPORTANCE_METHOD_SENSITIVITY,
+        repetition_aggregation: str = DEFAULT_REPETITION_AGGREGATION,
+        repetition_percentile: float = DEFAULT_REPETITION_PERCENTILE,
+        mcf_threshold: float | None = None,
+        mcf_direction: str = DEFAULT_MCF_DIRECTION,
+        mcf_alpha: float = DEFAULT_MCF_ALPHA,
+        optim_threshold: float | None = None,
     ) -> str:
+        self._validate_sample_size(sample_size)
+        self._validate_importance_settings(
+            importance_method=importance_method,
+            repetition_aggregation=repetition_aggregation,
+            repetition_percentile=repetition_percentile,
+            mcf_threshold=mcf_threshold,
+            mcf_direction=mcf_direction,
+            mcf_alpha=mcf_alpha,
+        )
+        self._validate_optim_threshold(optim_threshold)
+        importance_method = importance_method.strip().lower()
         evaluation_id = uuid.uuid4().hex[:16]
         now = time.time()
         state = _EvaluationState(
@@ -180,6 +238,7 @@ class EvaluatorService(EvaluatorPort):
             kmax=kmax,
             output_column=(problem or {}).get("output"),
             aggregation=aggregation,
+            importance_method=importance_method,
             problem=problem,
             config={
                 "kmax": kmax,
@@ -188,6 +247,14 @@ class EvaluatorService(EvaluatorPort):
                 "lhs_candidates": lhs_candidates,
                 "random_state": random_state,
                 "number_of_repetitions": number_of_repetitions,
+                "sample_size": sample_size,
+                "importance_method": importance_method,
+                "repetition_aggregation": repetition_aggregation,
+                "repetition_percentile": repetition_percentile,
+                "mcf_threshold": mcf_threshold,
+                "mcf_direction": mcf_direction,
+                "mcf_alpha": mcf_alpha,
+                "optim_threshold": optim_threshold,
             },
         )
         with self.__lock:
@@ -204,8 +271,16 @@ class EvaluatorService(EvaluatorPort):
                 batch_size=batch_size,
                 lhs_candidates=lhs_candidates,
                 random_state=random_state,
+                sample_size=sample_size,
                 problem=problem,
                 aggregation=aggregation,
+                importance_method=importance_method,
+                repetition_aggregation=repetition_aggregation,
+                repetition_percentile=repetition_percentile,
+                mcf_threshold=mcf_threshold,
+                mcf_direction=mcf_direction,
+                mcf_alpha=mcf_alpha,
+                optim_threshold=optim_threshold,
             ),
             daemon=True,
         )
@@ -298,6 +373,11 @@ class EvaluatorService(EvaluatorPort):
                 else None
             ),
             important_parameters=raw.get("important_parameters"),
+            importance_method=raw.get("importance_method"),
+            output_column=raw.get("output_column"),
+            aggregation=raw.get("aggregation"),
+            config=raw.get("config"),
+            problem=raw.get("problem"),
             ssbo_history=history,
             jobs_submitted=jobs_submitted,
             jobs_by_stage=jobs_by_stage,
@@ -334,6 +414,29 @@ class EvaluatorService(EvaluatorPort):
             state.status = status
             if stage is not None:
                 state.stage = stage
+            self._persist_state(evaluation_id, state)
+
+    def _set_output_metadata(
+        self,
+        evaluation_id: str,
+        *,
+        output_column: str,
+        output_param: Any,
+        output_is_timeseries: bool,
+        aggregation: str | None,
+    ) -> None:
+        with self.__lock:
+            state = self.__evaluations.get(evaluation_id)
+            if state is None:
+                return
+            state.output_column = output_column
+            state.aggregation = aggregation
+            config = dict(state.config or {})
+            config["output_type"] = _parameter_type_value(
+                getattr(output_param, "type", None)
+            )
+            config["output_is_timeseries"] = output_is_timeseries
+            state.config = config
             self._persist_state(evaluation_id, state)
 
     def _publish_progress(self, evaluation_id: str, history: list[dict]) -> None:
@@ -434,6 +537,9 @@ class EvaluatorService(EvaluatorPort):
                 ),
                 output_column=raw.get("output_column"),
                 aggregation=raw.get("aggregation"),
+                importance_method=raw.get(
+                    "importance_method", IMPORTANCE_METHOD_SENSITIVITY
+                ),
                 problem=raw.get("problem"),
                 important_parameters=raw.get("important_parameters"),
                 config=raw.get("config"),
@@ -484,8 +590,16 @@ class EvaluatorService(EvaluatorPort):
         batch_size: int,
         lhs_candidates: int,
         random_state: int,
+        sample_size: int = 128,
         problem: dict | None = None,
         aggregation: str | None = None,
+        importance_method: str = IMPORTANCE_METHOD_SENSITIVITY,
+        repetition_aggregation: str = DEFAULT_REPETITION_AGGREGATION,
+        repetition_percentile: float = DEFAULT_REPETITION_PERCENTILE,
+        mcf_threshold: float | None = None,
+        mcf_direction: str = DEFAULT_MCF_DIRECTION,
+        mcf_alpha: float = DEFAULT_MCF_ALPHA,
+        optim_threshold: float | None = None,
     ) -> None:
         try:
             simulator = self.__simulator_repo.get(simulator_id)
@@ -493,6 +607,28 @@ class EvaluatorService(EvaluatorPort):
                 raise NotFoundError(f"Simulator '{simulator_id}' not found")
             if not simulator.input_params:
                 raise NotFoundError(f"Simulator '{simulator_id}' has no input params")
+
+            output_column = (
+                problem["output"]
+                if problem is not None and problem.get("output")
+                else simulator.output_params[0].name
+            )
+            output_param = next(
+                (p for p in simulator.output_params if p.name == output_column),
+                None,
+            )
+            output_is_timeseries = _is_timeseries_parameter_type(
+                getattr(output_param, "type", None)
+            )
+            if not output_is_timeseries:
+                aggregation = None
+            self._set_output_metadata(
+                evaluation_id,
+                output_column=output_column,
+                output_param=output_param,
+                output_is_timeseries=output_is_timeseries,
+                aggregation=aggregation,
+            )
 
             self._set_status(evaluation_id, "running", stage="running")
 
@@ -517,11 +653,17 @@ class EvaluatorService(EvaluatorPort):
                     ],
                     fixed_params={},
                     sweep_params=sweep_params,
+                    sample_size=sample_size,
+                    seed=random_state,
                 )
             )
 
             self._set_status(evaluation_id, "simulating", stage="simulating")
-            matrix_rows = number_of_repetitions * (len(simulator.input_params) + 2)
+            matrix_rows = generated_matrix.matrix_rows
+            if matrix_rows <= 0:
+                raise EvaluationFailed(
+                    "matrix generator did not report the number of matrix rows"
+                )
 
             batch = self.__jobs_scheduler.submit_simulation_batch(
                 simulator_uri=f"docker://{simulator.bin_url}",
@@ -534,8 +676,16 @@ class EvaluatorService(EvaluatorPort):
 
             result_refs = self.__jobs_repo.list_results(batch.job_id)
 
+            # The persisted status stays inside the set the database CHECK
+            # constraint allows; the Monte Carlo Filtering phase is carried by
+            # the stage column, which is not constrained.
+            analysis_stage = (
+                "mcf_filtering"
+                if importance_method == IMPORTANCE_METHOD_MONTE_CARLO_FILTERING
+                else "sensitivity_analysis"
+            )
             self._set_status(
-                evaluation_id, "sensitivity_analysis", stage="sensitivity_analysis"
+                evaluation_id, "sensitivity_analysis", stage=analysis_stage
             )
             if problem is not None:
                 sa_problem = problem
@@ -546,22 +696,37 @@ class EvaluatorService(EvaluatorPort):
                     "bounds": [[-2.12, 2.12]] * len(sa_sweep_param_names),
                 }
 
-            output_column = (
-                problem["output"]
-                if problem is not None and problem.get("output")
-                else simulator.output_params[0].name
-            )
             sa_result = self.__analytics.analyze_sensitivity(
                 results_urls=[ref.url for ref in result_refs],
                 problem=sa_problem,
                 n_real=number_of_repetitions,
                 output_names=[output_column],
                 aggregation=aggregation,
+                repetition_aggregation=repetition_aggregation,
+                repetition_percentile=repetition_percentile,
             )
 
-            important_parameters = sa_result.important_parameters
+            # One row per parameter configuration, holding the value obtained
+            # by merging the repetitions of that configuration.
+            aggregated_data_csv = (
+                getattr(sa_result, "aggregated_data_csv", "")
+                or sa_result.mean_data_csv
+            )
 
-            point_columns = important_parameters.get(output_column, [])
+            mcf_details: dict[str, Any] | None = None
+            if importance_method == IMPORTANCE_METHOD_MONTE_CARLO_FILTERING:
+                point_columns, mcf_details = self._select_parameters_with_mcf(
+                    aggregated_data_csv=aggregated_data_csv,
+                    parameter_names=list(sa_problem["names"]),
+                    output_column=output_column,
+                    threshold=mcf_threshold,
+                    direction=mcf_direction,
+                    alpha=mcf_alpha,
+                )
+            else:
+                point_columns = sa_result.important_parameters.get(
+                    output_column, []
+                )
 
             if not point_columns:
                 raise ValueError(f"No important parameters for '{output_column}'.")
@@ -572,67 +737,80 @@ class EvaluatorService(EvaluatorPort):
                     state.important_parameters = list(point_columns)
                     self._persist_state(evaluation_id, state)
 
-            mean_data_path = (
-                Path(tempfile.mkdtemp()) / "stochastic_input_for_optimization.csv"
-            )
-            mean_data_path.write_text(sa_result.mean_data_csv, encoding="utf-8")
-
-            optimizer_input_file = self._preprocess_optimization_data(
-                input_filename=mean_data_path,
-                point_columns=point_columns,
-                value_column=output_column,
-            )
-
-            self._set_status(evaluation_id, "optimizing", stage="optimizing")
-            X_init, y_init = self._read_initial_samples(optimizer_input_file)
-
-            bounds = self._extract_bounds(point_columns, problem)
-
-            best_fixed_values = self._best_fixed_param_values(
-                mean_data_path=mean_data_path,
-                input_param_names=[p.name for p in simulator.input_params],
-                point_columns=point_columns,
-                value_column=output_column,
-            )
-
-            def evaluation_callback(
-                x: np.ndarray,
-            ) -> tuple[float, np.ndarray]:
-                # Read the optimizer's live iteration: it is advanced before each
-                # batch is evaluated, so submitted jobs carry the iteration they
-                # actually belong to (0..kmax) instead of a stale sentinel.
-                return self._evaluate_single_point(
-                    x=x,
-                    simulator=simulator,
-                    simulator_id=simulator_id,
-                    point_columns=point_columns,
-                    fixed_param_values=best_fixed_values,
-                    number_of_repetitions=number_of_repetitions,
-                    output_column=output_column,
-                    aggregation=aggregation,
-                    evaluation_id=evaluation_id,
-                    iteration=ssbo.current_iteration,
+            # The optimizer input is a throwaway artefact: keep it inside a
+            # temporary directory so it is removed when the run ends.
+            with tempfile.TemporaryDirectory(
+                prefix="rtmf-evaluator-", ignore_cleanup_errors=True
+            ) as temp_dir:
+                aggregated_data_path = (
+                    Path(temp_dir) / "aggregated_input_for_optimization.csv"
+                )
+                aggregated_data_path.write_text(
+                    aggregated_data_csv, encoding="utf-8"
                 )
 
-            def progress_callback(
-                iteration: int, history: list[dict]
-            ) -> None:
+                optimizer_input_file = self._preprocess_optimization_data(
+                    input_filename=aggregated_data_path,
+                    point_columns=point_columns,
+                    value_column=output_column,
+                )
+
+                self._set_status(
+                    evaluation_id, "optimizing", stage="optimizing"
+                )
+                X_init, y_init = self._read_initial_samples(optimizer_input_file)
+
+                bounds = self._extract_bounds(point_columns, problem)
+
+                best_fixed_values = self._best_fixed_param_values(
+                    mean_data_path=aggregated_data_path,
+                    input_param_names=[p.name for p in simulator.input_params],
+                    point_columns=point_columns,
+                    value_column=output_column,
+                )
+
+                def evaluation_callback(
+                    x: np.ndarray,
+                ) -> tuple[float, np.ndarray]:
+                    # Read the optimizer's live iteration: it is advanced before
+                    # each batch is evaluated, so submitted jobs carry the
+                    # iteration they actually belong to (0..kmax) instead of a
+                    # stale sentinel.
+                    return self._evaluate_single_point(
+                        x=x,
+                        simulator=simulator,
+                        simulator_id=simulator_id,
+                        point_columns=point_columns,
+                        fixed_param_values=best_fixed_values,
+                        number_of_repetitions=number_of_repetitions,
+                        output_column=output_column,
+                        aggregation=aggregation,
+                        evaluation_id=evaluation_id,
+                        iteration=ssbo.current_iteration,
+                        repetition_aggregation=repetition_aggregation,
+                        repetition_percentile=repetition_percentile,
+                    )
+
+                def progress_callback(
+                    iteration: int, history: list[dict]
+                ) -> None:
+                    self._publish_progress(evaluation_id, history)
+
+                ssbo = SSBO(
+                    evaluation_callback=evaluation_callback,
+                    bounds=bounds,
+                    kmax=kmax,
+                    epsilon=epsilon,
+                    batch_size=batch_size,
+                    lhs_candidates=lhs_candidates,
+                    random_state=random_state,
+                    progress_callback=progress_callback,
+                    optim_threshold=optim_threshold,
+                )
+                ssbo.set_initial_samples(X_init, y_init)
+
+                best_x, best_y, history = ssbo.optimize()
                 self._publish_progress(evaluation_id, history)
-
-            ssbo = SSBO(
-                evaluation_callback=evaluation_callback,
-                bounds=bounds,
-                kmax=kmax,
-                epsilon=epsilon,
-                batch_size=batch_size,
-                lhs_candidates=lhs_candidates,
-                random_state=random_state,
-                progress_callback=progress_callback,
-            )
-            ssbo.set_initial_samples(X_init, y_init)
-
-            best_x, best_y, history = ssbo.optimize()
-            self._publish_progress(evaluation_id, history)
 
             with self.__lock:
                 state = self.__evaluations[evaluation_id]
@@ -646,23 +824,31 @@ class EvaluatorService(EvaluatorPort):
                     fixed_param_values=best_fixed_values,
                 )
                 state.best_value = float(best_y)
+                details: dict[str, Any] = {
+                    "best_params": state.best_params,
+                    "best_value": float(best_y),
+                    "important_parameters": point_columns,
+                    "importance_method": importance_method,
+                    "iterations": len(history),
+                    "kmax": kmax,
+                    "optim_threshold": optim_threshold,
+                    "stopped_early": bool(ssbo.stopped_early),
+                    "stop_iteration": ssbo.stop_iteration,
+                    "history": [
+                        {
+                            "iteration": h["iteration"],
+                            "best_value": h["best_value"],
+                            "skipped": h.get("skipped", False),
+                        }
+                        for h in history
+                    ],
+                }
+                if mcf_details is not None:
+                    details["monte_carlo_filtering"] = mcf_details
                 state.final_result = EvaluationResultResponse(
                     evaluation_id=evaluation_id,
                     status="success",
-                    details={
-                        "best_params": state.best_params,
-                        "best_value": float(best_y),
-                        "important_parameters": point_columns,
-                        "iterations": kmax,
-                        "history": [
-                            {
-                                "iteration": h["iteration"],
-                                "best_value": h["best_value"],
-                                "skipped": h.get("skipped", False),
-                            }
-                            for h in history
-                        ],
-                    },
+                    details=details,
                 )
                 self._persist_state(evaluation_id, state)
 
@@ -681,6 +867,156 @@ class EvaluatorService(EvaluatorPort):
                     details={"error": str(e)},
                 )
                 self._persist_state(evaluation_id, state)
+
+    @staticmethod
+    def _validate_sample_size(sample_size: int) -> None:
+        if isinstance(sample_size, bool) or not isinstance(sample_size, int):
+            raise ValidationError("sample_size must be an integer.")
+        if sample_size < 1:
+            raise ValidationError("sample_size must be greater than or equal to 1.")
+
+    @staticmethod
+    def _validate_optim_threshold(optim_threshold: float | None) -> None:
+        """Reject an unusable optimization target before any job is submitted.
+
+        ``None`` disables the early stop. NaN would silently disable it as
+        well, and an infinite value would stop the run before its first
+        simulation, so neither is accepted.
+        """
+
+        if optim_threshold is None:
+            return
+
+        if isinstance(optim_threshold, bool) or not isinstance(
+            optim_threshold, (int, float)
+        ):
+            raise ValidationError(
+                "The optimization target must be a number."
+            )
+
+        value = float(optim_threshold)
+        if not math.isfinite(value):
+            raise ValidationError(
+                "The optimization target must be a finite number, got "
+                f"{optim_threshold}."
+            )
+
+    @staticmethod
+    def _validate_importance_settings(
+        *,
+        importance_method: str,
+        repetition_aggregation: str,
+        repetition_percentile: float,
+        mcf_threshold: float | None,
+        mcf_direction: str,
+        mcf_alpha: float,
+    ) -> None:
+        """Reject invalid importance settings before any simulation is submitted."""
+
+        method = (importance_method or "").strip().lower()
+        if method not in SUPPORTED_IMPORTANCE_METHODS:
+            raise ValidationError(
+                f"Unknown importance method '{importance_method}'. Expected one "
+                f"of: {', '.join(SUPPORTED_IMPORTANCE_METHODS)}."
+            )
+
+        aggregation_name = (repetition_aggregation or "").strip().lower()
+        if aggregation_name not in SUPPORTED_REPETITION_AGGREGATIONS:
+            raise ValidationError(
+                f"Unknown repetition aggregation '{repetition_aggregation}'. "
+                f"Expected one of: {', '.join(SUPPORTED_REPETITION_AGGREGATIONS)}."
+            )
+        if aggregation_name == REPETITION_AGGREGATION_PERCENTILE:
+            try:
+                percentile = float(repetition_percentile)
+            except (TypeError, ValueError):
+                raise ValidationError(
+                    "The repetition percentile must be a number."
+                ) from None
+            if not 0.0 <= percentile <= 100.0:
+                raise ValidationError(
+                    "The repetition percentile must be between 0 and 100, got "
+                    f"{percentile}."
+                )
+
+        if method != IMPORTANCE_METHOD_MONTE_CARLO_FILTERING:
+            return
+
+        if mcf_threshold is None:
+            raise ValidationError(
+                "A threshold is required to select the important parameters "
+                "with Monte Carlo Filtering."
+            )
+        direction = (mcf_direction or "").strip().lower()
+        if direction not in SUPPORTED_MCF_DIRECTIONS:
+            raise ValidationError(
+                f"Unknown Monte Carlo Filtering direction '{mcf_direction}'. "
+                f"Expected one of: {', '.join(SUPPORTED_MCF_DIRECTIONS)}."
+            )
+        if not 0.0 < float(mcf_alpha) < 1.0:
+            raise ValidationError(
+                "The Monte Carlo Filtering significance level must be between 0 "
+                f"and 1, got {mcf_alpha}."
+            )
+
+    def _select_parameters_with_mcf(
+        self,
+        *,
+        aggregated_data_csv: str,
+        parameter_names: list[str],
+        output_column: str,
+        threshold: float | None,
+        direction: str,
+        alpha: float,
+    ) -> tuple[list[str], dict[str, Any]]:
+        """Pick the important parameters with Monte Carlo Filtering.
+
+        A parameter is important when the behavioural and the non-behavioural
+        configurations differ in that parameter, i.e. when the Smirnov test
+        rejects the hypothesis that both groups share the same distribution.
+        """
+
+        mcf_result = self.__analytics.analyze_monte_carlo_filtering(
+            csv_data=aggregated_data_csv,
+            problem={"names": parameter_names},
+            output_column=output_column,
+            threshold=threshold,
+            direction=direction,
+            alpha=alpha,
+        )
+
+        statistics = [
+            {
+                "parameter": statistic.parameter,
+                "d_statistic": statistic.d_statistic,
+                "p_value": statistic.p_value,
+                "reject_h0": statistic.reject_h0,
+            }
+            for statistic in mcf_result.parameters
+        ]
+        point_columns = [
+            statistic.parameter
+            for statistic in mcf_result.parameters
+            if statistic.reject_h0
+        ]
+
+        details: dict[str, Any] = {
+            "output_column": mcf_result.output_column,
+            "threshold": mcf_result.threshold,
+            "direction": mcf_result.direction,
+            "alpha": alpha,
+            "behavioural_count": mcf_result.behavioural_count,
+            "non_behavioural_count": mcf_result.non_behavioural_count,
+            "parameters": statistics,
+        }
+
+        if not point_columns:
+            raise ValidationError(
+                f"Monte Carlo Filtering found no important parameter for "
+                f"'{output_column}' at threshold {threshold} with direction "
+                f"'{direction}'."
+            )
+        return point_columns, details
 
     @staticmethod
     def _preprocess_optimization_data(
@@ -827,6 +1163,8 @@ class EvaluatorService(EvaluatorPort):
         aggregation: str | None = None,
         evaluation_id: str | None = None,
         iteration: int = 0,
+        repetition_aggregation: str = DEFAULT_REPETITION_AGGREGATION,
+        repetition_percentile: float = DEFAULT_REPETITION_PERCENTILE,
     ) -> tuple[float, np.ndarray]:
         point_columns = point_columns or []
         fixed_param_values = fixed_param_values or {}
@@ -839,7 +1177,9 @@ class EvaluatorService(EvaluatorPort):
                 raw_value = fixed_param_values[param.name]
             full_values.append(_serialize_input_value(param, raw_value))
 
-        matrix_text = f"1\n{' '.join(full_values)}\n"
+        repetitions = max(1, int(number_of_repetitions or 1))
+        row = " ".join(full_values)
+        matrix_text = f"{repetitions}\n{row}\n"
         matrix = self.__matrix_generator.upload_matrix(
             matrix_id=uuid.uuid4().hex[:8],
             matrix_text=matrix_text,
@@ -858,15 +1198,51 @@ class EvaluatorService(EvaluatorPort):
         if job_info.status == "failed":
             raise RuntimeError(f"SSBO evaluation job {batch.job_id} failed")
         refs = self.__jobs_repo.list_results(batch.job_id)
-        csv_text = self.__results_repo.download(refs[0].url).decode()
-        reader = csv.DictReader(io.StringIO(csv_text), delimiter=";")
-        row = next(reader)
-        return self._extract_output_value(
-            row=row,
-            result_url=refs[0].url,
+        if not refs:
+            raise RuntimeError(
+                f"SSBO evaluation job {batch.job_id} produced no results"
+            )
+
+        values = self._read_repetition_values(
+            refs=refs,
             output_column=output_column,
             aggregation=aggregation,
-        ), np.array([])
+        )
+        spec = resolve_repetition_aggregation(
+            repetition_aggregation, repetition_percentile
+        )
+        return aggregate_repetitions(values, spec), np.array([])
+
+    def _read_repetition_values(
+        self,
+        *,
+        refs: list[ResultRef],
+        output_column: str | None,
+        aggregation: str | None,
+    ) -> np.ndarray:
+        """Collect the objective value of every realization of a point."""
+
+        values: list[float] = []
+        # A time series may be referenced by several realizations; downloading
+        # it once per point is enough.
+        timeseries_cache: dict[str, float] = {}
+        for ref in refs:
+            csv_text = self.__results_repo.download(ref.url).decode()
+            reader = csv.DictReader(io.StringIO(csv_text), delimiter=";")
+            for row in reader:
+                cell = (row.get(output_column or "") or "").strip()
+                if not cell:
+                    continue
+                values.append(
+                    self._extract_output_value(
+                        row=row,
+                        result_url=ref.url,
+                        output_column=output_column,
+                        aggregation=aggregation,
+                        cache=timeseries_cache,
+                    )
+                )
+        return np.array(values, dtype=float)
 
     def _extract_output_value(
         self,
@@ -875,6 +1251,7 @@ class EvaluatorService(EvaluatorPort):
         result_url: str,
         output_column: str,
         aggregation: str | None,
+        cache: dict[str, float] | None = None,
     ) -> float:
         cell = (row.get(output_column) or "").strip()
         if not cell.lower().endswith(".csv"):
@@ -882,9 +1259,14 @@ class EvaluatorService(EvaluatorPort):
         aggregation_name = (aggregation or "mean").strip().lower()
         base_url = result_url.rsplit("/", 1)[0]
         timeseries_url = f"{base_url}/{cell}.zip"
+        if cache is not None and timeseries_url in cache:
+            return cache[timeseries_url]
         content = self.__results_repo.download(timeseries_url).decode("utf-8")
-        return _aggregate_timeseries_value(
+        value = _aggregate_timeseries_value(
             csv_text=content,
             value_column=output_column,
             aggregation=aggregation_name,
         )
+        if cache is not None:
+            cache[timeseries_url] = value
+        return value

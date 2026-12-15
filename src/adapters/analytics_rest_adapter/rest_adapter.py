@@ -163,6 +163,8 @@ class RestAnalyticsAdapter(AnalyticsPort):
         output_names: list[str] | None = None,
         results_urls: list[str] | None = None,
         aggregation: str | None = None,
+        repetition_aggregation: str | None = None,
+        repetition_percentile: float | None = None,
     ) -> SensitivityAnalysisResult:
         payload = self._request_json(
             method="POST",
@@ -174,6 +176,8 @@ class RestAnalyticsAdapter(AnalyticsPort):
                 "output_names": output_names,
                 "results_urls": results_urls,
                 "aggregation": aggregation,
+                "repetition_aggregation": repetition_aggregation,
+                "repetition_percentile": repetition_percentile,
             },
         )
         return SensitivityAnalysisResult(
@@ -181,6 +185,8 @@ class RestAnalyticsAdapter(AnalyticsPort):
             important_parameters=payload["important_parameters"],
             deterministic_indices_csv=payload["deterministic_indices_csv"],
             stochastic_indices_csv=payload["stochastic_indices_csv"],
+            aggregated_data_csv=payload.get("aggregated_data_csv")
+            or payload["mean_data_csv"],
         )
 
     def analyze_monte_carlo_filtering(

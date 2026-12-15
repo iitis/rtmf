@@ -44,7 +44,7 @@
   <!-- Aggregation method dropdown (shown only for time-series outputs) -->
   <div class="mb-3 d-none" id="aggregationSection">
     <label for="aggregation" class="form-label">Aggregation method</label>
-    <select class="form-select" id="aggregation" name="aggregation">
+    <select class="form-select" id="aggregation" name="aggregation" disabled>
       <option value="mean" selected>Mean</option>
       <option value="min">Minimum</option>
       <option value="max">Maximum</option>
@@ -54,6 +54,73 @@
     <div class="form-text">
       The output parameter is a time series. Each time series is reduced to a single
       value using the selected aggregation before sensitivity analysis.
+    </div>
+  </div>
+
+  <!-- Importance method -->
+  <div class="mb-3">
+    <label for="importance_method" class="form-label">Important parameter selection</label>
+    <select class="form-select" id="importance_method" name="importance_method">
+      <option value="sensitivity" selected>Sensitivity analysis (Sobol indices)</option>
+      <option value="monte_carlo_filtering">Monte Carlo Filtering</option>
+    </select>
+    <div class="form-text">
+      Selects the parameters that are treated as important and therefore optimized.
+      Monte Carlo Filtering keeps the parameters that separate the behavioural
+      configurations from the non-behavioural ones.
+    </div>
+  </div>
+
+  <!-- Repetition aggregation -->
+  <div class="mb-3">
+    <label for="repetition_aggregation" class="form-label">Repetition aggregation</label>
+    <select class="form-select" id="repetition_aggregation" name="repetition_aggregation">
+      <option value="mean" selected>Mean</option>
+      <option value="min">Minimum</option>
+      <option value="max">Maximum</option>
+      <option value="median">Median</option>
+      <option value="percentile">Percentile</option>
+    </select>
+    <div class="row g-2 mt-1" id="repetitionPercentileSection">
+      <div class="col-md-3">
+        <label for="repetition_percentile" class="form-label">Percentile</label>
+        <input type="number" class="form-control" id="repetition_percentile"
+               name="repetition_percentile" value="90" min="0" max="100" step="any">
+      </div>
+    </div>
+    <div class="form-text">
+      Merges the repetitions of a parameter configuration into a single value, which is
+      then used for the important parameter selection and as the objective of the
+      optimization.
+    </div>
+  </div>
+
+  <!-- Monte Carlo Filtering options (shown only for that selection method) -->
+  <div class="mb-3 d-none" id="mcfSection">
+    <h5 class="mb-3">Monte Carlo Filtering</h5>
+    <div class="row g-3">
+      <div class="col-md-3">
+        <label for="mcf_threshold" class="form-label">Threshold</label>
+        <input type="number" class="form-control" id="mcf_threshold" name="mcf_threshold"
+               step="any">
+      </div>
+      <div class="col-md-3">
+        <label for="mcf_direction" class="form-label">Direction</label>
+        <select class="form-select" id="mcf_direction" name="mcf_direction">
+          <option value="greater" selected>Greater than threshold</option>
+          <option value="less">Less than threshold</option>
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label for="mcf_alpha" class="form-label">Significance level</label>
+        <input type="number" class="form-control" id="mcf_alpha" name="mcf_alpha"
+               value="0.05" min="0" max="1" step="any">
+      </div>
+    </div>
+    <div class="form-text">
+      A configuration is behavioural when its aggregated output is above (or below) the
+      threshold. A parameter is important when the behavioural and the non-behavioural
+      configurations differ significantly in that parameter.
     </div>
   </div>
 
@@ -72,6 +139,11 @@
     <div class="col-md-2">
       <label for="repetitions" class="form-label">Repetitions</label>
       <input type="number" class="form-control" id="repetitions" name="repetitions"
+             value="1" min="1" step="1" required>
+    </div>
+    <div class="col-md-2">
+      <label for="sample_size" class="form-label">Sample size</label>
+      <input type="number" class="form-control" id="sample_size" name="sample_size"
              value="128" min="1" step="1" required>
     </div>
     <div class="col-md-2">
@@ -97,8 +169,18 @@
     <div class="col-md-2">
       <label for="random_state" class="form-label">Random state</label>
       <input type="number" class="form-control" id="random_state" name="random_state"
-             value="42" step="1" required>
+             step="1" required>
     </div>
+    <div class="col-md-2">
+      <label for="optim_threshold" class="form-label">Optimization target</label>
+      <input type="number" class="form-control" id="optim_threshold" name="optim_threshold"
+             step="any">
+    </div>
+  </div>
+  <div class="form-text mt-2">
+    The optimization target is optional. When the best aggregated output reaches it, the
+    optimization stops early instead of running all the iterations. The objective is
+    minimized, so the run stops once the best value drops to the target or below.
   </div>
 
   <div class="mt-4">
@@ -118,6 +200,11 @@
   const paramsSection = document.getElementById('paramsSection');
   const paramsGrid    = document.getElementById('paramsGrid');
   const aggregationSection = document.getElementById('aggregationSection');
+  const aggregationSelect = document.getElementById('aggregation');
+  const importanceMethodSelect = document.getElementById('importance_method');
+  const mcfSection = document.getElementById('mcfSection');
+  const repetitionAggregationSelect = document.getElementById('repetition_aggregation');
+  const repetitionPercentileSection = document.getElementById('repetitionPercentileSection');
   const startBtn      = document.getElementById('startBtn');
 
   const prefill = new URLSearchParams(window.location.search);
@@ -179,6 +266,23 @@
     const type = (option?.dataset?.type || '').toLowerCase();
     const isTimeSeries = type.endsWith('_ts') || type.includes('timeseries');
     aggregationSection.classList.toggle('d-none', !isTimeSeries);
+    if (aggregationSelect) {
+      aggregationSelect.disabled = !isTimeSeries;
+    }
+  }
+
+  function updateMcfSection() {
+    const isMonteCarlo = (importanceMethodSelect?.value || '') === 'monte_carlo_filtering';
+    mcfSection.classList.toggle('d-none', !isMonteCarlo);
+    const thresholdInput = document.getElementById('mcf_threshold');
+    if (thresholdInput) {
+      thresholdInput.required = isMonteCarlo;
+    }
+  }
+
+  function updateRepetitionPercentileSection() {
+    const isPercentile = (repetitionAggregationSelect?.value || '') === 'percentile';
+    repetitionPercentileSection.classList.toggle('d-none', !isPercentile);
   }
 
   function applyPrefill() {
@@ -189,11 +293,8 @@
         updateAggregationSection();
       }
     }
-    if (prefillAggregation) {
-      const aggregationSelect = document.getElementById('aggregation');
-      if (aggregationSelect) {
-        aggregationSelect.value = prefillAggregation;
-      }
+    if (prefillAggregation && aggregationSelect) {
+      aggregationSelect.value = prefillAggregation;
     }
     if (prefillBounds) {
       const maxInputs = new Map();
@@ -221,6 +322,9 @@
     paramsSection.classList.add('d-none');
     paramsGrid.innerHTML = '';
     aggregationSection.classList.add('d-none');
+    if (aggregationSelect) {
+      aggregationSelect.disabled = true;
+    }
     outputSelect.innerHTML = '<option value="" selected>Loading outputs...</option>';
     outputSelect.disabled = true;
     if (!modelId) return;
@@ -253,6 +357,16 @@
 
   modelSelect?.addEventListener('change', loadParamsForSelected);
   outputSelect?.addEventListener('change', updateAggregationSection);
+  importanceMethodSelect?.addEventListener('change', updateMcfSection);
+  repetitionAggregationSelect?.addEventListener('change', updateRepetitionPercentileSection);
+
+  updateMcfSection();
+  updateRepetitionPercentileSection();
+
+  const randomStateInput = document.getElementById('random_state');
+  if (randomStateInput) {
+    randomStateInput.value = crypto.getRandomValues(new Uint32Array(1))[0];
+  }
 
   if (prefillModel) {
     const hasModel = Array.from(modelSelect?.options || []).some(o => o.value === prefillModel);

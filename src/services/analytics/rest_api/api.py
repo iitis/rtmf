@@ -187,10 +187,13 @@ def register_routes(app: FastAPI, analytics_port: AnalyticsPort) -> None:
                 output_names=request.output_names,
                 results_urls=request.results_urls,
                 aggregation=request.aggregation,
+                repetition_aggregation=request.repetition_aggregation,
+                repetition_percentile=request.repetition_percentile,
             )
         )
         return SensitivityAnalysisResponse(
             mean_data_csv=result.mean_data_csv,
+            aggregated_data_csv=result.aggregated_data_csv,
             important_parameters=result.important_parameters,
             deterministic_indices_csv=result.deterministic_indices_csv,
             stochastic_indices_csv=result.stochastic_indices_csv,

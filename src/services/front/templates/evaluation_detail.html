@@ -62,11 +62,58 @@
 
   {% if progress %}
     <div class="card mb-4">
+      <div class="card-header">Run settings</div>
+      <div class="card-body">
+        <dl class="row mb-0">
+          {% for setting in progress.settings %}
+            <dt class="col-sm-3">{{ setting.label }}</dt>
+            <dd class="col-sm-9">{{ setting.value }}</dd>
+          {% endfor %}
+        </dl>
+      </div>
+    </div>
+
+    <div class="card mb-4">
+      <div class="card-header">Input ranges</div>
+      <div class="card-body">
+        {% if progress.has_input_bounds %}
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th scope="col">Parameter</th>
+                  <th scope="col">Min</th>
+                  <th scope="col">Max</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in progress.input_bounds %}
+                  <tr>
+                    <td>{{ row.name }}</td>
+                    <td>{{ row.min }}</td>
+                    <td>{{ row.max }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p class="text-muted mb-0">
+            No explicit input bounds were recorded for this evaluation; the
+            evaluator defaults were used.
+          </p>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card mb-4">
       <div class="card-header">Progress</div>
       <div class="card-body">
         <dl class="row mb-0">
           <dt class="col-sm-3">Stage</dt>
-          <dd class="col-sm-9">{{ progress.stage }}</dd>
+          <dd class="col-sm-9">
+            {{ progress.stage }}{% if progress.stage_label %} <span class="text-muted">({{ progress.stage_label }})</span>{% endif %}
+          </dd>
 
           <dt class="col-sm-3">Iterations</dt>
           <dd class="col-sm-9">
@@ -95,6 +142,11 @@
             {% endif %}
           </dd>
 
+          {% if progress.importance_method %}
+            <dt class="col-sm-3">Importance method</dt>
+            <dd class="col-sm-9">{{ progress.importance_method_label }}</dd>
+          {% endif %}
+
           <dt class="col-sm-3">Jobs submitted</dt>
           <dd class="col-sm-9">
             {{ progress.jobs_submitted }}
@@ -113,6 +165,14 @@
 
   {% if result and result.status == 'success' and result.details %}
     {% set details = result.details %}
+    {% set mcf = details.get('monte_carlo_filtering') %}
+    {% if details.get('stopped_early') %}
+      <div class="alert alert-success" role="alert">
+        The optimization stopped early: the best value reached the target of
+        {{ details.get('optim_threshold') }} after
+        {{ details.get('stop_iteration') }} iteration(s).
+      </div>
+    {% endif %}
     <div class="card mb-4">
       <div class="card-header">Optimization Result</div>
       <div class="card-body">
@@ -121,7 +181,19 @@
           <dd class="col-sm-9">{{ details.best_value }}</dd>
 
           <dt class="col-sm-3">Iterations</dt>
-          <dd class="col-sm-9">{{ details.iterations }}</dd>
+          <dd class="col-sm-9">
+            {{ details.get('iterations') }}
+            {% if details.get('stopped_early') %}
+              <span class="text-muted">
+                (stopped early, at most {{ details.get('kmax') }})
+              </span>
+            {% endif %}
+          </dd>
+
+          {% if details.get('optim_threshold') is not none %}
+            <dt class="col-sm-3">Optimization target</dt>
+            <dd class="col-sm-9">{{ details.get('optim_threshold') }}</dd>
+          {% endif %}
 
           <dt class="col-sm-3">Important parameters</dt>
           <dd class="col-sm-9">
@@ -131,6 +203,11 @@
               -
             {% endif %}
           </dd>
+
+          {% if details.importance_method %}
+            <dt class="col-sm-3">Importance method</dt>
+            <dd class="col-sm-9">{{ importance_method_labels.get(details.importance_method, details.importance_method) }}</dd>
+          {% endif %}
         </dl>
         <div class="table-responsive mt-3">
           <table class="table table-sm align-middle mb-0">
@@ -152,6 +229,55 @@
         </div>
       </div>
     </div>
+
+    {% if mcf %}
+      <div class="card mb-4">
+        <div class="card-header">Monte Carlo Filtering</div>
+        <div class="card-body">
+          <dl class="row mb-0">
+            <dt class="col-sm-3">Output</dt>
+            <dd class="col-sm-9">{{ mcf.get('output_column', '-') }}</dd>
+
+            <dt class="col-sm-3">Threshold</dt>
+            <dd class="col-sm-9">{{ mcf.get('threshold', '-') }}</dd>
+
+            <dt class="col-sm-3">Direction</dt>
+            <dd class="col-sm-9">{{ mcf.get('direction', '-') }}</dd>
+
+            <dt class="col-sm-3">Significance level</dt>
+            <dd class="col-sm-9">{{ mcf.get('alpha', '-') }}</dd>
+
+            <dt class="col-sm-3">Behavioural configurations</dt>
+            <dd class="col-sm-9">{{ mcf.get('behavioural_count', '-') }}</dd>
+
+            <dt class="col-sm-3">Non-behavioural configurations</dt>
+            <dd class="col-sm-9">{{ mcf.get('non_behavioural_count', '-') }}</dd>
+          </dl>
+          <div class="table-responsive mt-3">
+            <table class="table table-sm align-middle mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th scope="col">Parameter</th>
+                  <th scope="col">D statistic</th>
+                  <th scope="col">p-value</th>
+                  <th scope="col">Important</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for statistic in (mcf.get('parameters') or []) %}
+                  <tr>
+                    <td>{{ statistic.parameter }}</td>
+                    <td>{{ statistic.d_statistic }}</td>
+                    <td>{{ statistic.p_value }}</td>
+                    <td>{{ 'yes' if statistic.reject_h0 else 'no' }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    {% endif %}
   {% endif %}
 
   <div class="card mb-4">

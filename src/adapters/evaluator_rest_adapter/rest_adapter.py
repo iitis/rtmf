@@ -47,8 +47,16 @@ class RestEvaluatorAdapter(EvaluatorPort):
         batch_size: int = 1,
         lhs_candidates: int = 1500,
         random_state: int = 42,
+        sample_size: int = 128,
         problem: dict | None = None,
         aggregation: str | None = None,
+        importance_method: str = "sensitivity",
+        repetition_aggregation: str = "mean",
+        repetition_percentile: float = 90.0,
+        mcf_threshold: float | None = None,
+        mcf_direction: str = "greater",
+        mcf_alpha: float = 0.05,
+        optim_threshold: float | None = None,
     ) -> str:
         fields = {
             "simulator_id": simulator_id,
@@ -58,9 +66,19 @@ class RestEvaluatorAdapter(EvaluatorPort):
             "lhs_candidates": str(int(lhs_candidates)),
             "random_state": str(int(random_state)),
             "number_of_repetitions": str(int(number_of_repetitions)),
+            "sample_size": str(int(sample_size)),
+            "importance_method": str(importance_method),
+            "repetition_aggregation": str(repetition_aggregation),
+            "repetition_percentile": str(repetition_percentile),
+            "mcf_direction": str(mcf_direction),
+            "mcf_alpha": str(mcf_alpha),
         }
         if aggregation is not None:
             fields["aggregation"] = str(aggregation)
+        if mcf_threshold is not None:
+            fields["mcf_threshold"] = str(mcf_threshold)
+        if optim_threshold is not None:
+            fields["optim_threshold"] = str(optim_threshold)
         files: dict[str, tuple[str, bytes, str]] | None = None
         if problem is not None:
             files = {

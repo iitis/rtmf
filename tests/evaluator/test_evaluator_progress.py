@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import tempfile
 import threading
 import time
 from typing import Any
 
 import pytest
 
-from services.evaluator.core.errors import EvaluationNotFound
+from services.evaluator.core.errors import EvaluationNotFound, ValidationError
 from services.evaluator.core.evaluator_service import EvaluatorService
+from use_case_contracts.dtos import (
+    MonteCarloFilteringResult,
+    MonteCarloFilteringStatistic,
+)
 
 
 class _FakeStore:
@@ -15,6 +20,7 @@ class _FakeStore:
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
+        self.saves: list[dict[str, Any]] = []
         self.progress_updates: list[dict[str, Any]] = []
         self.jobs: list[tuple[str, str, str, int | None]] = []
         self.job_counts_result: dict[str, int] = {}
@@ -32,6 +38,9 @@ class _FakeStore:
         merged.update(data)
         merged.setdefault("created_at", 0.0)
         self.rows[evaluation_id] = merged
+        # Keep the history of writes: the status the evaluation had at each
+        # point in time is only visible here.
+        self.saves.append(dict(merged))
 
     def update_progress(
         self,
@@ -102,6 +111,20 @@ def _running_row(**overrides: Any) -> dict[str, Any]:
         "best_value": 0.25,
         "best_params": {"x": 1.5},
         "important_parameters": ["x"],
+        "importance_method": "monte_carlo_filtering",
+        "output_column": "out",
+        "aggregation": "mean",
+        "config": {
+            "kmax": 30,
+            "number_of_repetitions": 128,
+            "importance_method": "monte_carlo_filtering",
+            "mcf_threshold": 1.5,
+        },
+        "problem": {
+            "names": ["x"],
+            "bounds": [[0.0, 1.0]],
+            "output": "out",
+        },
         "ssbo_history": [
             {"iteration": 1, "best_value": 0.5, "new_point": [0.1], "new_value": 0.5},
             {"iteration": 2, "best_value": 0.25, "new_point": [0.2], "new_value": 0.25},
@@ -167,6 +190,11 @@ class TestEvaluationProgress:
         assert progress.kmax == 30
         assert progress.best_value == 0.25
         assert progress.important_parameters == ["x"]
+        assert progress.importance_method == "monte_carlo_filtering"
+        assert progress.output_column == "out"
+        assert progress.aggregation == "mean"
+        assert progress.config["number_of_repetitions"] == 128
+        assert progress.problem["bounds"] == [[0.0, 1.0]]
         assert len(progress.ssbo_history) == 2
 
     def test_progress_includes_job_counts(self) -> None:
@@ -527,21 +555,59 @@ class _FakeSimulatorRepo:
         )
 
 
+class _TimeseriesSimulatorRepo(_FakeSimulatorRepo):
+    def get(self, simulator_id: str):
+        from use_case_contracts.dtos import ParameterSpec, ParamType
+
+        simulator = super().get(simulator_id)
+        return simulator.__class__(
+            model_name=simulator.model_name,
+            version=simulator.version,
+            created_at=simulator.created_at,
+            bin_url=simulator.bin_url,
+            input_params=simulator.input_params,
+            output_params=[ParameterSpec(name="out", type=ParamType.FLOAT_TS)],
+        )
+
+
 class _FakeMatrixGenerator:
+    matrix_rows = 5
+
     def generate_satelli_matrix_combinations(self, **kwargs):
-        return type("_Matrix", (), {"matrix_url": "s3://m/satelli.csv"})()
+        return type(
+            "_Matrix",
+            (),
+            {"matrix_url": "s3://m/satelli.csv", "matrix_rows": self.matrix_rows},
+        )()
 
     def upload_matrix(self, **kwargs):
-        return type("_Matrix", (), {"matrix_url": "s3://m/point.csv"})()
+        return type(
+            "_Matrix",
+            (),
+            {"matrix_url": "s3://m/point.csv", "matrix_rows": 1},
+        )()
+
+
+class _RecordingMatrixGenerator(_FakeMatrixGenerator):
+    """Matrix generator that keeps every uploaded matrix text."""
+
+    def __init__(self) -> None:
+        self.uploaded: list[str] = []
+
+    def upload_matrix(self, **kwargs):
+        self.uploaded.append(kwargs["matrix_text"])
+        return super().upload_matrix(**kwargs)
 
 
 class _SuccessScheduler:
     def __init__(self) -> None:
         self.submitted: list[int] = []
+        self.calls: list[dict] = []
 
     def submit_simulation_batch(self, **kwargs):
         job_id = 1000 + len(self.submitted)
         self.submitted.append(job_id)
+        self.calls.append(dict(kwargs))
         return type("_Batch", (), {"job_id": str(job_id)})()
 
     def get_job(self, job_id: str):
@@ -562,6 +628,17 @@ class _FakeResultsRepo:
         return b"out\n0.25\n"
 
 
+class _RepetitionResultsRepo:
+    """Results repository returning one row per realization."""
+
+    def __init__(self, values: list[float]) -> None:
+        self.values = list(values)
+
+    def download(self, url: str) -> bytes:
+        rows = "".join(f"{value}\n" for value in self.values)
+        return f"out\n{rows}".encode()
+
+
 class _FakeAnalytics:
     def analyze_sensitivity(self, **kwargs):
         mean_data_csv = "x;out\n" + "".join(
@@ -577,6 +654,347 @@ class _FakeAnalytics:
         )()
 
 
+class _FakeMonteCarloAnalytics(_FakeAnalytics):
+    """Analytics fake whose Monte Carlo Filtering selects a fixed set."""
+
+    def __init__(self, important: tuple[str, ...] = ("x",)) -> None:
+        self._important = important
+        self.sensitivity_calls: list[dict[str, Any]] = []
+        self.mcf_calls: list[dict[str, Any]] = []
+
+    def analyze_sensitivity(self, **kwargs):
+        self.sensitivity_calls.append(kwargs)
+        mean_data_csv = "x;out\n" + "".join(
+            f"{i};{0.5 + i * 0.1}\n" for i in range(5)
+        )
+        return type(
+            "_Sensitivity",
+            (),
+            {
+                "important_parameters": {"out": ["x"]},
+                "mean_data_csv": mean_data_csv,
+                "aggregated_data_csv": mean_data_csv,
+            },
+        )()
+
+    def analyze_monte_carlo_filtering(self, **kwargs):
+        self.mcf_calls.append(kwargs)
+        parameters = [
+            MonteCarloFilteringStatistic(
+                parameter=name,
+                d_statistic=0.9 if name in self._important else 0.1,
+                p_value=0.001 if name in self._important else 0.9,
+                reject_h0=name in self._important,
+                behavioural_samples=3,
+                non_behavioural_samples=2,
+            )
+            for name in ("x", "y")
+        ]
+        return MonteCarloFilteringResult(
+            output_column="out",
+            threshold=kwargs["threshold"],
+            direction=kwargs["direction"],
+            aggregation=None,
+            behavioural_count=3,
+            non_behavioural_count=2,
+            parameters=parameters,
+        )
+
+
+def _pipeline_service_with(
+    store: _FakeStore, analytics: Any | None = None
+) -> tuple[EvaluatorService, _SuccessScheduler]:
+    scheduler = _SuccessScheduler()
+    service = EvaluatorService(
+        jobs_scheduler=scheduler,  # type: ignore[arg-type]
+        simulator_repository=_FakeSimulatorRepo(),  # type: ignore[arg-type]
+        jobs_repository=_FakeJobsRepo(),  # type: ignore[arg-type]
+        results_repository=_FakeResultsRepo(),  # type: ignore[arg-type]
+        analytics=analytics or _FakeAnalytics(),  # type: ignore[arg-type]
+        parser=None,  # type: ignore[arg-type]
+        matrix_generator=_FakeMatrixGenerator(),  # type: ignore[arg-type]
+        state_store=store,  # type: ignore[arg-type]
+    )
+    return service, scheduler
+
+
+def _pipeline_service_with_parts(
+    store: _FakeStore,
+    *,
+    analytics: Any | None = None,
+    results_repository: Any | None = None,
+    matrix_generator: Any | None = None,
+    jobs_scheduler: Any | None = None,
+    simulator_repository: Any | None = None,
+) -> EvaluatorService:
+    """Build a service whose collaborators can be replaced one by one."""
+
+    return EvaluatorService(
+        jobs_scheduler=jobs_scheduler
+        or _SuccessScheduler(),  # type: ignore[arg-type]
+        simulator_repository=simulator_repository
+        or _FakeSimulatorRepo(),  # type: ignore[arg-type]
+        jobs_repository=_FakeJobsRepo(),  # type: ignore[arg-type]
+        results_repository=results_repository
+        or _FakeResultsRepo(),  # type: ignore[arg-type]
+        analytics=analytics or _FakeAnalytics(),  # type: ignore[arg-type]
+        parser=None,  # type: ignore[arg-type]
+        matrix_generator=matrix_generator
+        or _FakeMatrixGenerator(),  # type: ignore[arg-type]
+        state_store=store,  # type: ignore[arg-type]
+    )
+
+
+class TestImportanceMethod:
+    """The important parameters may come from Sobol indices or from MCF."""
+
+    def test_monte_carlo_filtering_selects_the_parameters_that_reject_h0(
+        self,
+    ) -> None:
+        store = _FakeStore()
+        analytics = _FakeMonteCarloAnalytics()
+        service, _scheduler = _pipeline_service_with(store, analytics)
+
+        evaluation_id = service.evaluate(
+            "7",
+            kmax=1,
+            importance_method="monte_carlo_filtering",
+            mcf_threshold=1.0,
+            mcf_direction="greater",
+        )
+
+        _await_terminal(service, evaluation_id)
+        row = store.rows[evaluation_id]
+
+        assert row["status"] == "success"
+        assert row["important_parameters"] == ["x"]
+        details = row["final_result"]["details"]
+        assert details["importance_method"] == "monte_carlo_filtering"
+        mcf_details = details["monte_carlo_filtering"]
+        assert mcf_details["threshold"] == 1.0
+        assert mcf_details["direction"] == "greater"
+        assert mcf_details["behavioural_count"] == 3
+        assert mcf_details["non_behavioural_count"] == 2
+
+        assert len(analytics.mcf_calls) == 1
+        call = analytics.mcf_calls[0]
+        assert call["threshold"] == 1.0
+        assert call["direction"] == "greater"
+        assert call["alpha"] == 0.05
+        assert call["problem"] == {"names": ["x"]}
+        # The filtering runs on the aggregated configurations, not on the raw
+        # realizations.
+        assert "x;out" in call["csv_data"]
+
+    def test_monte_carlo_filtering_keeps_the_status_inside_the_schema(
+        self,
+    ) -> None:
+        # The status column carries a CHECK constraint in the database, so a
+        # status outside that list fails the evaluation when the row is
+        # written. The Monte Carlo Filtering phase travels in the stage
+        # column, which is not constrained.
+        store = _FakeStore()
+        analytics = _FakeMonteCarloAnalytics()
+        service, _scheduler = _pipeline_service_with(store, analytics)
+
+        evaluation_id = service.evaluate(
+            "7",
+            kmax=1,
+            importance_method="monte_carlo_filtering",
+            mcf_threshold=1.0,
+            mcf_direction="greater",
+        )
+
+        _await_terminal(service, evaluation_id)
+
+        allowed = {
+            "queued",
+            "running",
+            "simulating",
+            "sensitivity_analysis",
+            "optimizing",
+            "success",
+            "failed",
+        }
+        statuses = {str(row.get("status")) for row in store.saves}
+        assert statuses <= allowed, (
+            f"statuses rejected by the schema: {statuses - allowed}"
+        )
+
+        filtering = [row for row in store.saves if row.get("stage") == "mcf_filtering"]
+        assert filtering, "the Monte Carlo Filtering phase was never persisted"
+        assert all(row.get("status") == "sensitivity_analysis" for row in filtering)
+
+    def test_monte_carlo_filtering_without_any_important_parameter_fails(
+        self,
+    ) -> None:
+        store = _FakeStore()
+        analytics = _FakeMonteCarloAnalytics(important=())
+        service, _scheduler = _pipeline_service_with(store, analytics)
+
+        evaluation_id = service.evaluate(
+            "7",
+            kmax=1,
+            importance_method="monte_carlo_filtering",
+            mcf_threshold=1.0,
+        )
+
+        _await_terminal(service, evaluation_id)
+        row = store.rows[evaluation_id]
+
+        assert row["status"] == "failed"
+        assert "no important parameter" in row["error"]
+
+    def test_sensitivity_method_does_not_run_monte_carlo_filtering(self) -> None:
+        store = _FakeStore()
+        analytics = _FakeMonteCarloAnalytics()
+        service, _scheduler = _pipeline_service_with(store, analytics)
+
+        evaluation_id = service.evaluate("7", kmax=1)
+
+        _await_terminal(service, evaluation_id)
+
+        assert store.rows[evaluation_id]["status"] == "success"
+        assert analytics.mcf_calls == []
+
+    def test_repetition_aggregation_is_forwarded_to_the_sensitivity_analysis(
+        self,
+    ) -> None:
+        store = _FakeStore()
+        analytics = _FakeMonteCarloAnalytics()
+        service, _scheduler = _pipeline_service_with(store, analytics)
+
+        evaluation_id = service.evaluate(
+            "7",
+            kmax=1,
+            repetition_aggregation="percentile",
+            repetition_percentile=95,
+        )
+
+        _await_terminal(service, evaluation_id)
+
+        call = analytics.sensitivity_calls[0]
+        assert call["repetition_aggregation"] == "percentile"
+        assert call["repetition_percentile"] == 95
+
+    def test_unknown_importance_method_is_rejected_before_any_job(
+        self,
+    ) -> None:
+        store = _FakeStore()
+        analytics = _FakeMonteCarloAnalytics()
+        service, scheduler = _pipeline_service_with(store, analytics)
+
+        with pytest.raises(ValidationError):
+            service.evaluate("7", importance_method="magic")
+
+        assert scheduler.submitted == []
+        assert store.rows == {}
+
+    def test_missing_threshold_is_rejected_before_any_job(self) -> None:
+        store = _FakeStore()
+        analytics = _FakeMonteCarloAnalytics()
+        service, scheduler = _pipeline_service_with(store, analytics)
+
+        with pytest.raises(ValidationError):
+            service.evaluate("7", importance_method="monte_carlo_filtering")
+
+        assert scheduler.submitted == []
+        assert store.rows == {}
+
+    def test_invalid_repetition_aggregation_is_rejected_before_any_job(
+        self,
+    ) -> None:
+        store = _FakeStore()
+        analytics = _FakeMonteCarloAnalytics()
+        service, scheduler = _pipeline_service_with(store, analytics)
+
+        with pytest.raises(ValidationError):
+            service.evaluate("7", repetition_aggregation="p90")
+
+        assert scheduler.submitted == []
+        assert store.rows == {}
+
+
+class TestOutputMetadata:
+    """The output type decides whether aggregation is applicable."""
+
+    def test_aggregation_is_ignored_for_a_scalar_output(self) -> None:
+        store = _FakeStore()
+        service = _pipeline_service_with_parts(store)
+
+        evaluation_id = service.evaluate("7", kmax=1, aggregation="mean")
+        _await_terminal(service, evaluation_id)
+
+        row = store.rows[evaluation_id]
+        assert row["aggregation"] is None
+        assert row["config"]["output_type"] == "float"
+        assert row["config"]["output_is_timeseries"] is False
+
+    def test_aggregation_is_kept_for_a_timeseries_output(self) -> None:
+        store = _FakeStore()
+        service = _pipeline_service_with_parts(
+            store, simulator_repository=_TimeseriesSimulatorRepo()
+        )
+
+        evaluation_id = service.evaluate("7", kmax=1, aggregation="max")
+        _await_terminal(service, evaluation_id)
+
+        row = store.rows[evaluation_id]
+        assert row["aggregation"] == "max"
+        assert row["config"]["output_type"] == "float_ts"
+        assert row["config"]["output_is_timeseries"] is True
+
+
+class _IncompleteAnalytics:
+    """Analytics fake whose data lacks the output column.
+
+    The preprocessing of the optimizer input fails on it, which happens after
+    the temporary directory has already been populated.
+    """
+
+    def analyze_sensitivity(self, **kwargs):
+        csv_data = "x\n" + "".join(f"{index}\n" for index in range(5))
+        return type(
+            "_Sensitivity",
+            (),
+            {
+                "important_parameters": {"out": ["x"]},
+                "mean_data_csv": csv_data,
+                "aggregated_data_csv": csv_data,
+            },
+        )()
+
+
+class TestTemporaryFiles:
+    """The optimizer input files must not outlive the evaluation."""
+
+    def test_the_optimizer_input_files_are_removed_after_a_successful_run(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        store = _FakeStore()
+        service, _scheduler = _pipeline_service_with(store)
+
+        evaluation_id = service.evaluate("7", kmax=1)
+        _await_terminal(service, evaluation_id)
+
+        assert store.rows[evaluation_id]["status"] == "success"
+        assert list(tmp_path.iterdir()) == []
+
+    def test_the_optimizer_input_files_are_removed_after_a_failed_run(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        store = _FakeStore()
+        service, _scheduler = _pipeline_service_with(store, _IncompleteAnalytics())
+
+        evaluation_id = service.evaluate("7", kmax=1)
+        _await_terminal(service, evaluation_id)
+
+        assert store.rows[evaluation_id]["status"] == "failed"
+        assert list(tmp_path.iterdir()) == []
+
+
 def _pipeline_service(store: _FakeStore) -> EvaluatorService:
     return EvaluatorService(
         jobs_scheduler=_SuccessScheduler(),  # type: ignore[arg-type]
@@ -588,3 +1006,149 @@ def _pipeline_service(store: _FakeStore) -> EvaluatorService:
         matrix_generator=_FakeMatrixGenerator(),  # type: ignore[arg-type]
         state_store=store,  # type: ignore[arg-type]
     )
+
+
+class TestOptimThreshold:
+    """The optimization target stops the run and is reported afterwards."""
+
+    def test_a_reached_target_stops_the_run_and_is_reported(self) -> None:
+        store = _FakeStore()
+        service = _pipeline_service_with_parts(store)
+
+        evaluation_id = service.evaluate("7", kmax=3, optim_threshold=0.5)
+        _await_terminal(service, evaluation_id)
+        row = store.rows[evaluation_id]
+
+        assert row["status"] == "success"
+        details = row["final_result"]["details"]
+        assert details["optim_threshold"] == 0.5
+        assert details["stopped_early"] is True
+        # The design of experiments already met the target, so no optimizer
+        # iteration was executed.
+        assert details["stop_iteration"] == 0
+        assert details["iterations"] == 0
+        assert details["kmax"] == 3
+
+    def test_without_a_target_the_run_uses_every_iteration(self) -> None:
+        store = _FakeStore()
+        service = _pipeline_service_with_parts(store)
+
+        evaluation_id = service.evaluate("7", kmax=2)
+        _await_terminal(service, evaluation_id)
+        details = store.rows[evaluation_id]["final_result"]["details"]
+
+        assert details["optim_threshold"] is None
+        assert details["stopped_early"] is False
+        assert details["stop_iteration"] is None
+        # kmax is inclusive, so kmax=2 runs three iterations.
+        assert details["iterations"] == 3
+        assert details["kmax"] == 2
+
+    def test_the_threshold_is_persisted_in_the_configuration(self) -> None:
+        store = _FakeStore()
+        service = _pipeline_service_with_parts(store)
+
+        evaluation_id = service.evaluate("7", kmax=1, optim_threshold=0.25)
+        _await_terminal(service, evaluation_id)
+
+        assert store.rows[evaluation_id]["config"]["optim_threshold"] == 0.25
+
+    @pytest.mark.parametrize("threshold", [float("nan"), float("inf")])
+    def test_a_non_finite_threshold_is_rejected_before_any_job(
+        self, threshold: float
+    ) -> None:
+        store = _FakeStore()
+        service, scheduler = _pipeline_service_with(store)
+
+        with pytest.raises(ValidationError):
+            service.evaluate("7", optim_threshold=threshold)
+
+        assert scheduler.submitted == []
+        assert store.rows == {}
+
+    def test_a_threshold_that_is_not_a_number_is_rejected(self) -> None:
+        store = _FakeStore()
+        service, scheduler = _pipeline_service_with(store)
+
+        with pytest.raises(ValidationError):
+            service.evaluate("7", optim_threshold="0.5")  # type: ignore[arg-type]
+
+        assert scheduler.submitted == []
+        assert store.rows == {}
+
+
+class TestRepetitionAwareObjective:
+    """The optimizer objective uses the same statistic as the design of
+    experiments: the aggregation of the repetitions of a configuration."""
+
+    def test_the_objective_is_the_aggregate_of_the_repetitions(self) -> None:
+        store = _FakeStore()
+        service = _pipeline_service_with_parts(
+            store,
+            results_repository=_RepetitionResultsRepo([0.1, 0.2, 0.3, 0.4]),
+        )
+
+        evaluation_id = service.evaluate("7", kmax=1, number_of_repetitions=4)
+        _await_terminal(service, evaluation_id)
+        details = store.rows[evaluation_id]["final_result"]["details"]
+
+        # The mean of the four realizations, not the first row alone.
+        assert details["best_value"] == pytest.approx(0.25)
+
+    def test_the_percentile_aggregation_is_used_for_the_objective(self) -> None:
+        store = _FakeStore()
+        service = _pipeline_service_with_parts(
+            store,
+            results_repository=_RepetitionResultsRepo([0.1, 0.2, 0.3, 0.4]),
+        )
+
+        evaluation_id = service.evaluate(
+            "7",
+            kmax=1,
+            number_of_repetitions=4,
+            repetition_aggregation="percentile",
+            repetition_percentile=90,
+        )
+        _await_terminal(service, evaluation_id)
+        details = store.rows[evaluation_id]["final_result"]["details"]
+
+        assert details["best_value"] == pytest.approx(0.37)
+
+    def test_the_matrix_header_carries_the_number_of_repetitions(self) -> None:
+        store = _FakeStore()
+        matrix_generator = _RecordingMatrixGenerator()
+        service = _pipeline_service_with_parts(
+            store, matrix_generator=matrix_generator
+        )
+
+        evaluation_id = service.evaluate("7", kmax=1, number_of_repetitions=7)
+        _await_terminal(service, evaluation_id)
+
+        assert matrix_generator.uploaded, "no matrix was uploaded"
+        for matrix_text in matrix_generator.uploaded:
+            lines = matrix_text.splitlines()
+            # The repetition count is carried by the matrix header: the
+            # simulator runs that many realizations of the row in one task.
+            assert lines[0] == "7"
+            assert len(lines) == 2
+
+    def test_the_design_matrix_row_count_is_the_combination_count(self) -> None:
+        store = _FakeStore()
+        scheduler = _SuccessScheduler()
+        matrix_generator = _FakeMatrixGenerator()
+        service = _pipeline_service_with_parts(
+            store,
+            jobs_scheduler=scheduler,
+            matrix_generator=matrix_generator,
+        )
+
+        evaluation_id = service.evaluate("7", kmax=1, number_of_repetitions=4)
+        _await_terminal(service, evaluation_id)
+
+        design_call, point_call = scheduler.calls[0], scheduler.calls[1]
+        # The array size is the real number of matrix rows, not an estimate
+        # of repetitions times parameters.
+        assert design_call["combinations"] == matrix_generator.matrix_rows
+        assert "repetitions" not in design_call
+        assert point_call["combinations"] == 1
+        assert "repetitions" not in point_call

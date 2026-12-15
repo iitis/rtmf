@@ -73,3 +73,51 @@ def test_monte_carlo_response_uses_internal_field_defaults(monkeypatch) -> None:
     assert result.runs[0].index == 0
     assert result.runs[0].behavioural is True
     assert result.runs[0].outputs == {"output": 1.0}
+
+
+def test_sensitivity_analysis_sends_the_repetition_settings(monkeypatch) -> None:
+    adapter = RestAnalyticsAdapter(AnalyticsConfig(base_url="http://analytics"))
+    request = {}
+    response = {
+        "mean_data_csv": "seed;A;output\n1;0.1;1.0\n",
+        "aggregated_data_csv": "seed;A;output\n1;0.1;2.0\n",
+        "important_parameters": ["A"],
+        "deterministic_indices_csv": "A,S1\nA,0.5\n",
+        "stochastic_indices_csv": "A,S1\nA,0.2\n",
+    }
+
+    def request_json(**kwargs):
+        request.update(kwargs)
+        return response
+
+    monkeypatch.setattr(adapter, "_request_json", request_json)
+
+    result = adapter.analyze_sensitivity(
+        csv_data="A;output\n0.1;1\n",
+        problem={"names": ["A"]},
+        n_real=10,
+        output_names=["output"],
+        aggregation="mean",
+        repetition_aggregation="percentile",
+        repetition_percentile=90,
+    )
+
+    assert request["payload"]["repetition_aggregation"] == "percentile"
+    assert request["payload"]["repetition_percentile"] == 90
+    assert result.aggregated_data_csv == "seed;A;output\n1;0.1;2.0\n"
+
+
+def test_sensitivity_analysis_falls_back_to_the_mean_data(monkeypatch) -> None:
+    adapter = RestAnalyticsAdapter(AnalyticsConfig(base_url="http://analytics"))
+    response = {
+        "mean_data_csv": "seed;A;output\n1;0.1;1.0\n",
+        "important_parameters": ["A"],
+        "deterministic_indices_csv": "A,S1\nA,0.5\n",
+        "stochastic_indices_csv": "A,S1\nA,0.2\n",
+    }
+
+    monkeypatch.setattr(adapter, "_request_json", lambda **kwargs: response)
+
+    result = adapter.analyze_sensitivity()
+
+    assert result.aggregated_data_csv == result.mean_data_csv

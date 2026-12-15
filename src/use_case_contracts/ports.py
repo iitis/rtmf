@@ -165,6 +165,14 @@ class EvaluationMonitorStorePort(Protocol):
     def list_summaries(self) -> list[dict]:
         """Per-evaluation monitor metadata, without the large JSONB payloads."""
 
+    def list_jobs_for_evaluation(self, evaluation_id: str) -> list[dict]:
+        """Slurm jobs submitted by one evaluation, with their persisted status.
+
+        Returned rows carry job_id, stage, iteration, created_at and status.
+        The status is the last value persisted in the jobs repository; callers
+        that need live waiting/running state may query the scheduler.
+        """
+
 
 class EvaluationResultsStorePort(Protocol):
     """Evaluations store as seen by the jobs repository.
@@ -384,6 +392,8 @@ class AnalyticsPort(Protocol):
         output_names: list[str] | None = None,
         results_urls: list[str] | None = None,
         aggregation: str | None = None,
+        repetition_aggregation: str | None = None,
+        repetition_percentile: float | None = None,
     ) -> SensitivityAnalysisResult: ...
 
     def analyze_monte_carlo_filtering(
@@ -480,8 +490,16 @@ class EvaluatorPort(Protocol):
         batch_size: int = 1,
         lhs_candidates: int = 1500,
         random_state: int = 42,
+        sample_size: int = 128,
         problem: dict | None = None,
         aggregation: str | None = None,
+        importance_method: str = "sensitivity",
+        repetition_aggregation: str = "mean",
+        repetition_percentile: float = 90.0,
+        mcf_threshold: float | None = None,
+        mcf_direction: str = "greater",
+        mcf_alpha: float = 0.05,
+        optim_threshold: float | None = None,
     ) -> str: ...
 
     def get_evaluation_status(self, evaluation_id: str) -> str: ...

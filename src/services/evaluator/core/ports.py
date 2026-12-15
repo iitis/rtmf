@@ -21,8 +21,16 @@ class EvaluatorPort(Protocol):
         lhs_candidates: int = 1500,
         random_state: int = 42,
         number_of_repetitions: int = 128,
+        sample_size: int = 128,
         problem: dict | None = None,
         aggregation: str | None = None,
+        importance_method: str = "sensitivity",
+        repetition_aggregation: str = "mean",
+        repetition_percentile: float = 90.0,
+        mcf_threshold: float | None = None,
+        mcf_direction: str = "greater",
+        mcf_alpha: float = 0.05,
+        optim_threshold: float | None = None,
     ) -> str: ...
 
     def get_evaluation_status(self, evaluation_id: str) -> str: ...

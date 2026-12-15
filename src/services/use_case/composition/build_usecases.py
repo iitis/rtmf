@@ -107,6 +107,7 @@ from services.use_case.handlers.system_discovery_simulations import (
 )
 from services.use_case.handlers.evaluations import (
     handle_get_evaluation_details,
+    handle_get_evaluation_jobs,
     handle_list_evaluations,
     handle_run_evaluation,
 )
@@ -627,6 +628,15 @@ def _register_application_handlers(container: UseCaseContainer, bus: InProcessBu
             evaluator=container.evaluator(),
             visualization=container.visualization(),
             plotsIds=container.plot_mapping(),
+        ),
+    )
+    bus.register(
+        GetEvaluationJobs,
+        partial(
+            handle_get_evaluation_jobs,
+            evaluator=container.evaluator(),
+            scheduler=container.jobs_scheduler(),
+            evaluations_store=container.evaluations_store(),
         ),
     )
 

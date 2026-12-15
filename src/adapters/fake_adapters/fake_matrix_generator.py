@@ -56,7 +56,6 @@ class FakeMatrixGenerator(MatrixGenerationPort):
             fixed_params=fixed_params,
             sweep_params=sweep_params,
             sample_size=sample_size,
-            repetitions=repetitions,
             calc_second_order=_CALC_SECOND_ORDER,
             seed=seed,
         )
@@ -69,7 +68,10 @@ class FakeMatrixGenerator(MatrixGenerationPort):
             encoding="utf-8",
         )
 
-        return GeneratedMatrixFile(matrix_url=str(matrix_path))
+        return GeneratedMatrixFile(
+            matrix_url=str(matrix_path),
+            matrix_rows=len(matrix_df),
+        )
 
     def generate_sensitivity_analysis(
         self,
@@ -91,7 +93,14 @@ class FakeMatrixGenerator(MatrixGenerationPort):
         matrix_path = self._output_root / "matrices" / f"{matrix_id}.txt"
         matrix_path.parent.mkdir(parents=True, exist_ok=True)
         matrix_path.write_text(matrix_text, encoding="utf-8")
-        return GeneratedMatrixFile(matrix_url=str(matrix_path))
+        matrix_rows = max(
+            0,
+            len([line for line in matrix_text.splitlines() if line.strip()]) - 1,
+        )
+        return GeneratedMatrixFile(
+            matrix_url=str(matrix_path),
+            matrix_rows=matrix_rows,
+        )
 
     def _build_sweep_problem(
         self,
@@ -141,7 +150,6 @@ class FakeMatrixGenerator(MatrixGenerationPort):
         fixed_params: dict[str, str],
         sweep_params: dict[str, list[str]],
         sample_size: int,
-        repetitions: int,
         calc_second_order: bool,
         seed: int | None = None,
     ) -> pd.DataFrame:
@@ -150,7 +158,7 @@ class FakeMatrixGenerator(MatrixGenerationPort):
             parameter_definitions=parameter_definitions,
         )
         if not sweep_params:
-            return self._repeat_frame(fixed_df, repetitions)
+            return fixed_df
 
         problem = self._build_sweep_problem(sweep_params=sweep_params)
         samples = sobol_sample.sample(
@@ -187,11 +195,6 @@ class FakeMatrixGenerator(MatrixGenerationPort):
             if name not in ordered_fixed_params
         }
         return pd.DataFrame([{**ordered_fixed_params, **extra_fixed_params}])
-
-    def _repeat_frame(self, frame: pd.DataFrame, repetitions: int) -> pd.DataFrame:
-        if repetitions <= 1:
-            return frame
-        return pd.concat([frame] * repetitions, ignore_index=True)
 
     def _build_matrix_text(
         self,

@@ -130,6 +130,62 @@ def test_given_no_problem_when_evaluate_then_config_file_is_omitted(
     assert b"config_file" not in body
 
 
+def test_given_importance_settings_when_evaluate_then_they_are_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port, captured = _port(
+        monkeypatch,
+        _Response(json.dumps({"evaluation_id": "d" * 16}).encode("utf-8")),
+    )
+
+    port.evaluate(
+        "sim-1",
+        importance_method="monte_carlo_filtering",
+        repetition_aggregation="percentile",
+        repetition_percentile=95,
+        mcf_threshold=1.5,
+        mcf_direction="less",
+        mcf_alpha=0.01,
+    )
+
+    body = captured[0][0].data
+    assert _multipart_text_field(body, "importance_method") == "monte_carlo_filtering"
+    assert _multipart_text_field(body, "repetition_aggregation") == "percentile"
+    assert _multipart_text_field(body, "repetition_percentile") == "95"
+    assert _multipart_text_field(body, "mcf_threshold") == "1.5"
+    assert _multipart_text_field(body, "mcf_direction") == "less"
+    assert _multipart_text_field(body, "mcf_alpha") == "0.01"
+
+
+def test_given_no_threshold_when_evaluate_then_the_threshold_is_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port, captured = _port(
+        monkeypatch,
+        _Response(json.dumps({"evaluation_id": "e" * 16}).encode("utf-8")),
+    )
+
+    port.evaluate("sim-1")
+
+    body = captured[0][0].data
+    assert b'name="mcf_threshold"' not in body
+    assert b'name="optim_threshold"' not in body
+
+
+def test_given_an_optimization_target_when_evaluate_then_it_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port, captured = _port(
+        monkeypatch,
+        _Response(json.dumps({"evaluation_id": "f" * 16}).encode("utf-8")),
+    )
+
+    port.evaluate("sim-1", optim_threshold=0.125)
+
+    body = captured[0][0].data
+    assert _multipart_text_field(body, "optim_threshold") == "0.125"
+
+
 def test_given_status_response_when_read_then_status_is_parsed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -160,6 +216,11 @@ def test_given_progress_response_when_read_then_progress_is_parsed(
         "best_params": {"x": 1.5},
         "best_value": 0.25,
         "important_parameters": ["x"],
+        "importance_method": "monte_carlo_filtering",
+        "output_column": "out",
+        "aggregation": "mean",
+        "config": {"repetition_aggregation": "percentile"},
+        "problem": {"names": ["x"], "bounds": [[0.0, 1.0]], "output": "out"},
         "ssbo_history": [
             {
                 "iteration": 0,
@@ -186,6 +247,15 @@ def test_given_progress_response_when_read_then_progress_is_parsed(
     assert progress.kmax == 30
     assert progress.best_value == 0.25
     assert progress.important_parameters == ["x"]
+    assert progress.importance_method == "monte_carlo_filtering"
+    assert progress.output_column == "out"
+    assert progress.aggregation == "mean"
+    assert progress.config == {"repetition_aggregation": "percentile"}
+    assert progress.problem == {
+        "names": ["x"],
+        "bounds": [[0.0, 1.0]],
+        "output": "out",
+    }
     assert progress.ssbo_history[0]["new_point"] == [0.1]
     assert progress.jobs_submitted == 13
     assert progress.jobs_by_stage == {"sensitivity": 1, "ssbo": 12}
@@ -204,6 +274,8 @@ def test_given_minimal_progress_response_when_read_then_defaults_are_applied(
     assert progress.iteration == 0
     assert progress.kmax == 0
     assert progress.best_value is None
+    assert progress.config is None
+    assert progress.problem is None
     assert progress.ssbo_history == []
     assert progress.jobs_submitted == 0
     assert progress.jobs_by_stage == {}
@@ -215,6 +287,23 @@ def test_given_malformed_progress_when_read_then_error_is_raised(
     port, _captured = _port(
         monkeypatch,
         _Response(json.dumps({"status": "optimizing"}).encode()),
+    )
+
+    with pytest.raises(ExternalServiceError):
+        port.get_evaluation_progress("c" * 16)
+
+
+@pytest.mark.parametrize("field", ["config", "problem"])
+def test_given_malformed_progress_settings_when_read_then_error_is_raised(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    port, _captured = _port(
+        monkeypatch,
+        _Response(
+            json.dumps(
+                {"evaluation_id": "c" * 16, "status": "queued", field: "invalid"}
+            ).encode()
+        ),
     )
 
     with pytest.raises(ExternalServiceError):

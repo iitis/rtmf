@@ -10,14 +10,17 @@ from typing import Any
 from services.use_case.utils.plot_mapping import PlotMapping
 from services.use_case.utils.pagination import paginate
 from use_case_contracts.dtos import (
+    EvaluationJobEntry,
     EvaluationProgress,
     EvaluationResult,
     EvaluationSummary,
     EvaluationVisualization,
     EvaluationVisualizationState,
     GetEvaluationDetailsResult,
+    GetEvaluationJobsResult,
     ListEvaluationsResult,
     PlotSpec,
+    SubJobInfo,
 )
 from use_case_contracts.errors import (
     ConflictError,
@@ -26,14 +29,21 @@ from use_case_contracts.errors import (
 )
 from use_case_contracts.messages import (
     GetEvaluationDetails,
+    GetEvaluationJobs,
     ListEvaluations,
     RunEvaluation,
 )
-from use_case_contracts.ports import EvaluatorPort, VisualizationPort
+from use_case_contracts.ports import (
+    EvaluationMonitorStorePort,
+    EvaluatorPort,
+    JobsSchedulerPort,
+    VisualizationPort,
+)
 
 logger = logging.getLogger(__name__)
 
 _TERMINAL_STATUSES = frozenset({"success", "failed"})
+_TERMINAL_JOB_STATUSES = frozenset({"successful", "failed"})
 
 _MIN_DATETIME = datetime.min.replace(tzinfo=timezone.utc)
 
@@ -50,8 +60,16 @@ def handle_run_evaluation(
         batch_size=message.batch_size,
         lhs_candidates=message.lhs_candidates,
         random_state=message.random_state,
+        sample_size=message.sample_size,
         problem=message.problem,
         aggregation=message.aggregation,
+        importance_method=message.importance_method,
+        repetition_aggregation=message.repetition_aggregation,
+        repetition_percentile=message.repetition_percentile,
+        mcf_threshold=message.mcf_threshold,
+        mcf_direction=message.mcf_direction,
+        mcf_alpha=message.mcf_alpha,
+        optim_threshold=message.optim_threshold,
     )
     status = evaluator.get_evaluation_status(evaluation_id)
     return EvaluationSummary(
@@ -124,6 +142,96 @@ def handle_get_evaluation_details(
     )
 
 
+def handle_get_evaluation_jobs(
+    message: GetEvaluationJobs,
+    evaluator: EvaluatorPort,
+    scheduler: JobsSchedulerPort,
+    evaluations_store: EvaluationMonitorStorePort,
+) -> GetEvaluationJobsResult:
+    """List the Slurm jobs behind one evaluation, with live statuses."""
+
+    evaluation_id = message.evaluation_id.strip()
+    status = evaluator.get_evaluation_status(evaluation_id)
+
+    try:
+        stored_jobs = evaluations_store.list_jobs_for_evaluation(evaluation_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Could not read jobs for evaluation '%s': %s", evaluation_id, exc
+        )
+        raise ExternalServiceError("Could not read evaluation jobs.") from None
+
+    jobs: list[EvaluationJobEntry] = []
+    for stored in stored_jobs:
+        job_id = str(stored.get("job_id") or "")
+        if not job_id:
+            continue
+        stored_status = str(stored.get("status") or "unknown").lower()
+        jobs.append(
+            EvaluationJobEntry(
+                job_id=job_id,
+                stage=str(stored.get("stage") or ""),
+                iteration=int(stored.get("iteration") or 0),
+                status=_live_job_status(scheduler, job_id, stored_status),
+                created_at=stored.get("created_at"),
+            )
+        )
+
+    return GetEvaluationJobsResult(
+        evaluation_id=evaluation_id,
+        status=status,
+        jobs=jobs,
+    )
+
+
+def _live_job_status(
+    scheduler: JobsSchedulerPort,
+    job_id: str,
+    stored_status: str,
+) -> str:
+    """Prefer the scheduler's live sub-job statuses, then the parent status.
+
+    The jobs table only moves a job from ``started`` to a terminal status, so
+    waiting/running states must come from the scheduler. An array parent can
+    still be pending while its tasks run, so sub-jobs take precedence. A
+    missing scheduler entry or a transient failure must not hide the rest of
+    the evaluation.
+    """
+
+    if stored_status in _TERMINAL_JOB_STATUSES:
+        return stored_status
+    try:
+        sub_jobs = scheduler.get_job_sub_jobs(job_id)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "Could not read live sub-job status for job '%s'", job_id, exc_info=True
+        )
+    else:
+        if sub_jobs:
+            return _summarize_sub_job_status(sub_jobs)
+    try:
+        info = scheduler.get_job(job_id)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "Could not read live status for job '%s'", job_id, exc_info=True
+        )
+        return "unknown" if stored_status == "started" else stored_status
+    if info is None:
+        return "unknown" if stored_status == "started" else stored_status
+    return str(info.status or stored_status).lower()
+
+
+def _summarize_sub_job_status(sub_jobs: list[SubJobInfo]) -> str:
+    statuses = [str(sub_job.status or "").lower() for sub_job in sub_jobs]
+    if not statuses or all(status == "waiting" for status in statuses):
+        return "waiting"
+    if any(status in ("waiting", "running") for status in statuses):
+        return "running"
+    if all(status == "successful" for status in statuses):
+        return "successful"
+    return "failed"
+
+
 def _evaluation_progress(
     evaluator: EvaluatorPort, evaluation_id: str
 ) -> EvaluationProgress | None:
@@ -186,8 +294,10 @@ def _convergence_visualization(
     if not points:
         return EvaluationVisualization(state=EvaluationVisualizationState.NOT_READY)
 
+    # A line trace needs at least two points to render. Use markers for the
+    # first iteration, when there is only a single convergence point.
     plot_spec = PlotSpec(
-        plot_type="Line",
+        plot_type="Scatter" if len(points) == 1 else "Line",
         vertical_lines=[],
         areas=[],
         annotations=[],

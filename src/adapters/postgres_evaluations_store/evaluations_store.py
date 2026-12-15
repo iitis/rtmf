@@ -93,6 +93,24 @@ LIST_EVALUATION_JOB_LINKS_SQL = """
     ORDER BY evaluation_id, job_id
 """
 
+LIST_JOBS_FOR_EVALUATION_SQL = """
+    SELECT ej.job_id,
+           ej.stage,
+           ej.iteration,
+           j.created_at,
+           j.status
+    FROM evaluations.evaluation_job AS ej
+    LEFT JOIN jobs.job AS j ON j.job_id = ej.job_id
+    WHERE ej.evaluation_id = %s
+    ORDER BY CASE ej.stage
+                WHEN 'sensitivity' THEN 0
+                WHEN 'ssbo' THEN 1
+                ELSE 2
+             END,
+             ej.iteration,
+             ej.job_id
+"""
+
 # Every result artifact produced by an evaluation's jobs, as one flat list.
 # The analytics service merges a flat list of result URLs into a single
 # dataset, which is what lets an evaluation be visualized as one big job.
@@ -331,6 +349,37 @@ class PostgresEvaluationsStore:
         for evaluation_id, job_id in rows:
             links.setdefault(str(evaluation_id), set()).add(str(job_id))
         return links
+
+    def list_jobs_for_evaluation(self, evaluation_id: str) -> list[dict[str, Any]]:
+        """Slurm jobs submitted by one evaluation, in pipeline order.
+
+        The link table is authoritative for stage and iteration; the jobs table
+        supplies the persisted status and creation time. A LEFT JOIN keeps a
+        job visible even if its jobs-table row has not been written yet.
+        """
+
+        try:
+            with psycopg.connect(self._dsn) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(LIST_JOBS_FOR_EVALUATION_SQL, (evaluation_id,))
+                    rows = cursor.fetchall()
+        except psycopg.Error as exc:
+            raise RuntimeError(
+                f"Failed to list jobs for evaluation '{evaluation_id}': {exc}"
+            ) from exc
+
+        jobs: list[dict[str, Any]] = []
+        for job_id, stage, iteration, created_at, status in rows:
+            jobs.append(
+                {
+                    "job_id": str(job_id),
+                    "stage": str(stage or ""),
+                    "iteration": int(iteration or 0),
+                    "created_at": created_at,
+                    "status": str(status or "unknown"),
+                }
+            )
+        return jobs
 
     def list_summaries(self) -> list[dict[str, Any]]:
         """Lightweight per-evaluation summary for the monitor list.

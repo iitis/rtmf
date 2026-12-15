@@ -29,6 +29,7 @@ class SSBO:
         random_state: int = 42,
         batch_size: int = 1,
         progress_callback: Callable[[int, list[dict]], None] | None = None,
+        optim_threshold: float | None = None,
     ) -> None:
         self.evaluation_callback = evaluation_callback
         self.progress_callback = progress_callback
@@ -41,6 +42,7 @@ class SSBO:
         self.rng = np.random.default_rng(random_state)
         self.n0 = 2 * self.dim + 1
         self.batch_size = batch_size
+        self.optim_threshold = optim_threshold
 
         self.X: np.ndarray | None = None
         self.y: np.ndarray | None = None
@@ -49,6 +51,9 @@ class SSBO:
         self.best_x: np.ndarray | None = None
         self.best_y: float = np.inf
         self.current_iteration: int = 0
+        # Set when the target value is reached and the run stops early.
+        self.stopped_early: bool = False
+        self.stop_iteration: int | None = None
 
     def set_initial_samples(self, X: np.ndarray, y: np.ndarray) -> None:
         self.X = np.asarray(X, dtype=float)
@@ -230,10 +235,25 @@ class SSBO:
         self.g = np.zeros((len(self.X), len(self.constraints)))
         history: list[dict] = []
 
+        self.stopped_early = False
+        self.stop_iteration = None
+
         self.build_surrogates()
         self.update_best()
 
         for k in range(0, self.kmax + 1):
+            # The target is checked before the iteration starts, so a design
+            # of experiments that already meets it submits no simulation at
+            # all. The objective is minimized, so reaching the target means
+            # the best value dropped to the threshold or below.
+            if (
+                self.optim_threshold is not None
+                and self.best_y <= self.optim_threshold
+            ):
+                self.stopped_early = True
+                self.stop_iteration = len(history)
+                break
+
             self.current_iteration = k
 
             if k == 0:

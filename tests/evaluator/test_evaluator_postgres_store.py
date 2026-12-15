@@ -446,6 +446,57 @@ class TestPostgresEvaluationsStoreMonitorReads:
                 "postgresql://localhost/db"
             ).list_evaluation_job_links()
 
+    def test_jobs_for_evaluation_map_store_rows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        created_at = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        created = _install(
+            monkeypatch,
+            {
+                0: [
+                    (101, "sensitivity", 0, created_at, "successful"),
+                    (102, "ssbo", 1, None, None),
+                ]
+            },
+        )
+
+        jobs = PostgresEvaluationsStore(
+            "postgresql://localhost/db"
+        ).list_jobs_for_evaluation("eval-1")
+
+        assert jobs == [
+            {
+                "job_id": "101",
+                "stage": "sensitivity",
+                "iteration": 0,
+                "created_at": created_at,
+                "status": "successful",
+            },
+            {
+                "job_id": "102",
+                "stage": "ssbo",
+                "iteration": 1,
+                "created_at": None,
+                "status": "unknown",
+            },
+        ]
+        assert created[0].executed[-1][1] == ("eval-1",)
+
+    def test_jobs_for_evaluation_failure_is_wrapped(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _boom(dsn: str, **kwargs: object):
+            raise store_module.psycopg.Error("connection refused")
+
+        monkeypatch.setattr(store_module.psycopg, "connect", _boom)
+
+        with pytest.raises(
+            RuntimeError, match="Failed to list jobs for evaluation 'eval-1'"
+        ):
+            PostgresEvaluationsStore(
+                "postgresql://localhost/db"
+            ).list_jobs_for_evaluation("eval-1")
+
     def test_summaries_map_monitor_fields(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -619,6 +670,45 @@ class TestSchemaAgreesWithCode:
             "failed",
         }
         assert store_module.TERMINAL_STATUSES <= allowed
+
+    def test_statuses_written_by_the_evaluator_are_allowed_by_schema(self) -> None:
+        """Every status the evaluator writes must pass the CHECK constraint.
+
+        The constraint only fires when the row is written, so a status that is
+        missing from the schema fails the evaluation at runtime instead of
+        when the code is read.
+        """
+
+        import re
+        from pathlib import Path
+
+        schema = (
+            Path(__file__).resolve().parents[2] / "db_mgmt" / "01_schema.sql"
+        ).read_text()
+        match = re.search(
+            r"evaluation_status_check.*?status IN \((?P<statuses>[^)]*)\)", schema, re.S
+        )
+        assert match is not None, "evaluation status CHECK constraint not found"
+        allowed = set(re.findall(r"'([^']+)'", match.group("statuses")))
+
+        service_source = (
+            Path(__file__).resolve().parents[2]
+            / "src"
+            / "services"
+            / "evaluator"
+            / "core"
+            / "evaluator_service.py"
+        ).read_text()
+        used = set(
+            re.findall(
+                r"_set_status\(\s*evaluation_id,\s*\"([a-z_]+)\"", service_source
+            )
+        )
+        used |= set(re.findall(r"state\.status\s*=\s*\"([a-z_]+)\"", service_source))
+        used |= set(re.findall(r"status=\"([a-z_]+)\"", service_source))
+
+        assert used, "no status call sites found"
+        assert used <= allowed, f"statuses not allowed by the schema: {used - allowed}"
 
 
 class TestPostgresEvaluationsStoreResultReads:

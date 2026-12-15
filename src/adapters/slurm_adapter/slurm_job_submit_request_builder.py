@@ -16,7 +16,9 @@ class SlurmJobSubmitDefaults:
 
 
 class SlurmJobSubmitRequestBuilder:
-    def __init__(self, rest_client: SlurmRestClient, *, defaults: SlurmJobSubmitDefaults) -> None:
+    def __init__(
+        self, rest_client: SlurmRestClient, *, defaults: SlurmJobSubmitDefaults
+    ) -> None:
         self._rest_client = rest_client
         self._defaults = defaults
 
@@ -45,14 +47,27 @@ class SlurmJobSubmitRequestBuilder:
             f'WORKDIR={quote(base_workdir)}/"$JOB_ID"/"$SUB_JOB_ID"\n'
             'mkdir -p -- "$WORKDIR"\n'
             "\n"
-            "apptainer run --no-home --no-https -- "
-            f"{quote(simulator_uri)} "
+            f"SIMULATOR_URI={quote(simulator_uri)}\n"
+            "URI_HASH=$(printf '%s' \"$SIMULATOR_URI\" | sha256sum | cut -c1-16)\n"
+            'SIF="/tmp/rtmf-$(id -un)-$URI_HASH.sif"\n'
+            'LOCK="$SIF.lock"\n'
+            'exec 9>"$LOCK"\n'
+            'flock -w 3600 9 || { echo "Pull the image" >&2; exit 1; }\n'
+            'if [ ! -f "$SIF" ]; then\n'
+            '  rm -f "$SIF.tmp"\n'
+            '  apptainer pull --no-https "$SIF.tmp" "$SIMULATOR_URI" \\\n'
+            '    && mv "$SIF.tmp" "$SIF" \\\n'
+            '    || { echo "Image pull finished with error" >&2; rm -f "$SIF.tmp"; exit 1; }\n'
+            "fi\n"
+            "exec 9>&-\n"
+            "\n"
+            'apptainer run --no-home --no-https -- "$SIF" '
             f"--matrix-uri {quote(matrix_uri)} "
-            "--row-index \"$ROW_INDEX\" "
-            "--job-id \"$JOB_ID\" "
-            "--sub-job-id \"$SUB_JOB_ID\" "
+            '--row-index "$ROW_INDEX" '
+            '--job-id "$JOB_ID" '
+            '--sub-job-id "$SUB_JOB_ID" '
             f"--simulator-path {quote(simulator_path)} "
-            "--workdir \"$WORKDIR\"\n"
+            '--workdir "$WORKDIR"\n'
         )
 
     def build_payload(
@@ -70,7 +85,9 @@ class SlurmJobSubmitRequestBuilder:
     ) -> dict[str, Any]:
         job_payload: dict[str, Any] = {
             "name": name,
-            "partition": partition if partition is not None else self._defaults.partition,
+            "partition": partition
+            if partition is not None
+            else self._defaults.partition,
             "tasks": tasks,
             "current_working_directory": (
                 current_working_directory
@@ -80,10 +97,14 @@ class SlurmJobSubmitRequestBuilder:
             "environment": environment,
             "script": script,
             "standard_output": (
-                standard_output if standard_output is not None else self._defaults.standard_output
+                standard_output
+                if standard_output is not None
+                else self._defaults.standard_output
             ),
             "standard_error": (
-                standard_error if standard_error is not None else self._defaults.standard_error
+                standard_error
+                if standard_error is not None
+                else self._defaults.standard_error
             ),
         }
         if extra_job_fields:
@@ -98,8 +119,12 @@ class SlurmJobSubmitRequestBuilder:
         candidates = [
             response.get("job_id"),
             response.get("jobid"),
-            response.get("job", {}).get("job_id") if isinstance(response.get("job"), dict) else None,
-            response.get("job", {}).get("jobid") if isinstance(response.get("job"), dict) else None,
+            response.get("job", {}).get("job_id")
+            if isinstance(response.get("job"), dict)
+            else None,
+            response.get("job", {}).get("jobid")
+            if isinstance(response.get("job"), dict)
+            else None,
             response.get("submission", {}).get("job_id")
             if isinstance(response.get("submission"), dict)
             else None,

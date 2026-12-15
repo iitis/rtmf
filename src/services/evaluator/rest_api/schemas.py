@@ -48,6 +48,11 @@ class EvaluationProgressResponseSchema(BaseModel):
     best_params: dict[str, float | int] | None = None
     best_value: float | None = None
     important_parameters: list[str] | None = None
+    importance_method: str | None = None
+    output_column: str | None = None
+    aggregation: str | None = None
+    config: dict[str, Any] | None = None
+    problem: dict[str, Any] | None = None
     ssbo_history: list[dict[str, Any]] = Field(default_factory=list)
     jobs_submitted: int = 0
     jobs_by_stage: dict[str, int] = Field(default_factory=dict)

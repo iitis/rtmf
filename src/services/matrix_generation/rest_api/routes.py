@@ -54,7 +54,10 @@ def create_router(matrix_generation: MatrixGenerationPort) -> APIRouter:
         except MatrixGenerationError as error:
             raise _to_http_exception(error)
 
-        return GeneratedMatrixFileResponseSchema(matrix_url=result.matrix_url)
+        return GeneratedMatrixFileResponseSchema(
+            matrix_url=result.matrix_url,
+            matrix_rows=result.matrix_rows,
+        )
 
     @router.post(
         "/sensitivity-analysis",
@@ -83,7 +86,10 @@ def create_router(matrix_generation: MatrixGenerationPort) -> APIRouter:
         except MatrixGenerationError as error:
             raise _to_http_exception(error)
 
-        return GeneratedMatrixFileResponseSchema(matrix_url=result.matrix_url)
+        return GeneratedMatrixFileResponseSchema(
+            matrix_url=result.matrix_url,
+            matrix_rows=result.matrix_rows,
+        )
 
     @router.post(
         "/satelli-combinations",
@@ -113,7 +119,10 @@ def create_router(matrix_generation: MatrixGenerationPort) -> APIRouter:
         except MatrixGenerationError as error:
             raise _to_http_exception(error)
 
-        return GeneratedMatrixFileResponseSchema(matrix_url=result.matrix_url)
+        return GeneratedMatrixFileResponseSchema(
+            matrix_url=result.matrix_url,
+            matrix_rows=result.matrix_rows,
+        )
 
     @router.post(
         "/upload",
@@ -132,7 +141,10 @@ def create_router(matrix_generation: MatrixGenerationPort) -> APIRouter:
         except MatrixGenerationError as error:
             raise _to_http_exception(error)
 
-        return GeneratedMatrixFileResponseSchema(matrix_url=result.matrix_url)
+        return GeneratedMatrixFileResponseSchema(
+            matrix_url=result.matrix_url,
+            matrix_rows=result.matrix_rows,
+        )
 
     return router
 

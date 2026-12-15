@@ -189,6 +189,8 @@ class FakeAnalytics(AnalyticsPort):
         output_names: list[str] | None = None,
         results_urls: list[str] | None = None,
         aggregation: str | None = None,
+        repetition_aggregation: str | None = None,
+        repetition_percentile: float | None = None,
     ) -> SensitivityAnalysisResult:
         if results_urls is not None:
             raise NotImplementedError("FakeAnalytics does not support results_urls")
@@ -197,6 +199,8 @@ class FakeAnalytics(AnalyticsPort):
             problem=problem,
             n_real=n_real,
             output_names=output_names,
+            repetition_aggregation=repetition_aggregation,
+            repetition_percentile=repetition_percentile,
         )
 
     def analyze_monte_carlo_filtering(

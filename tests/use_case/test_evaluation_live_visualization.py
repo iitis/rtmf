@@ -93,6 +93,7 @@ class _FakeVisualization:
         self._status = status
         self._error = error
         self.rendered: list[bytes] = []
+        self.plot_specs: list[Any] = []
 
     def supported_plot_types(self) -> list[str]:
         return ["Line", "Scatter"]
@@ -101,6 +102,7 @@ class _FakeVisualization:
         if self._error is not None:
             raise self._error
         self.rendered.append(zip_csv_bytes)
+        self.plot_specs.append(plot_spec)
         return f"plot-{len(self.rendered)}"
 
     def get_plot_status(self, plot_id: str) -> str:
@@ -168,9 +170,29 @@ class TestLiveEvaluationDetails:
         assert '<div id="plot">plot-1</div>' in (
             details.convergence_visualization.plot_html or ""
         )
+        assert visualization.plot_specs[0].plot_type == "Line"
         rows = _csv_rows(visualization.rendered[0])
         assert rows[0] == ["iteration", "best_value"]
         assert rows[1:] == [["0.0", "0.9"], ["1.0", "0.5"], ["2.0", "0.25"]]
+
+    def test_single_iteration_convergence_uses_a_scatter_plot(self) -> None:
+        visualization = _FakeVisualization()
+
+        details = _details(
+            _FakeEvaluator(
+                progress=_progress(
+                    iteration=1,
+                    best_value=0.9,
+                    ssbo_history=_HISTORY[:1],
+                )
+            ),
+            visualization,
+        )
+
+        assert details.convergence_visualization.state.value == "ready"
+        assert visualization.plot_specs[0].plot_type == "Scatter"
+        rows = _csv_rows(visualization.rendered[0])
+        assert rows == [["iteration", "best_value"], ["0.0", "0.9"]]
 
     def test_running_evaluation_renders_exploration_scatter(self) -> None:
         visualization = _FakeVisualization()

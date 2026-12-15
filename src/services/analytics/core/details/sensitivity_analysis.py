@@ -8,6 +8,10 @@ import pandas as pd
 from SALib.analyze import sobol
 
 from use_case_contracts.dtos import SensitivityAnalysisResult
+from use_case_contracts.repetition_aggregation import (
+    aggregate_repetitions_frame,
+    resolve_repetition_aggregation,
+)
 
 _SKIP_COLS = {"seed", "realization_id"}
 _DEFAULT_BOUNDS: list[float] = [-2.12, 2.12]
@@ -160,14 +164,53 @@ def find_important_parameters(
     return important_dict
 
 
+def aggregate_repetitions_over_configurations(
+    *,
+    output_data: pd.DataFrame,
+    n_real: int,
+    mean_values: pd.DataFrame,
+    repetition_aggregation: str | None,
+    repetition_percentile: float | None,
+) -> pd.DataFrame:
+    """Reduce the repetitions of every configuration to a single value.
+
+    The Sobol indices always describe the mean response, so the mean is
+    returned untouched to keep the default behaviour byte for byte identical.
+    """
+
+    spec = resolve_repetition_aggregation(
+        repetition_aggregation, repetition_percentile
+    )
+    if spec.name == "mean":
+        return mean_values
+
+    values = output_data.to_numpy(dtype=float).reshape(
+        -1, n_real, output_data.shape[1]
+    )
+    return pd.DataFrame(
+        aggregate_repetitions_frame(values, spec),
+        columns=list(output_data.columns),
+    )
+
+
 def run_sobol_analysis(
     csv_data: str,
     problem: dict[str, object],
     n_real: int,
     output_names: list[str] | None = None,
+    repetition_aggregation: str | None = None,
+    repetition_percentile: float | None = None,
 ) -> SensitivityAnalysisResult:
     data = read_csv_from_string(csv_data)
     problem = prepare_problem(problem)
+
+    # The dev scheduler merges every configuration into one CSV and writes
+    # seed and realization_id; sort by them so the config-major grouping
+    # below is order-independent.
+    if {"seed", "realization_id"} <= set(data.columns):
+        data = data.sort_values(
+            ["seed", "realization_id"], kind="stable"
+        ).reset_index(drop=True)
 
     input_names = set(problem["names"])
     skip_cols = _SKIP_COLS
@@ -196,6 +239,21 @@ def run_sobol_analysis(
     mean_valued_data.insert(0, "seed", range(len(mean_valued_data)))
     mean_data_csv = mean_valued_data.to_csv(sep=";", index=False)
 
+    aggregated_values = aggregate_repetitions_over_configurations(
+        output_data=output_data,
+        n_real=n_real,
+        mean_values=mean_values,
+        repetition_aggregation=repetition_aggregation,
+        repetition_percentile=repetition_percentile,
+    )
+    aggregated_valued_data = pd.concat(
+        [input_df, aggregated_values], axis=1
+    ).copy()
+    aggregated_valued_data.insert(
+        0, "seed", range(len(aggregated_valued_data))
+    )
+    aggregated_data_csv = aggregated_valued_data.to_csv(sep=";", index=False)
+
     deterministic_indices_csv = df_det.to_csv(index=False)
     stochastic_indices_csv = df_sto.to_csv(index=False) if not df_sto.empty else ""
 
@@ -203,6 +261,7 @@ def run_sobol_analysis(
 
     return SensitivityAnalysisResult(
         mean_data_csv=mean_data_csv,
+        aggregated_data_csv=aggregated_data_csv,
         important_parameters=important_parameters,
         deterministic_indices_csv=deterministic_indices_csv,
         stochastic_indices_csv=stochastic_indices_csv,

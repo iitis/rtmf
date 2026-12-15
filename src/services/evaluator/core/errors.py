@@ -12,3 +12,7 @@ class EvaluationNotComplete(EvaluatorError):
 
 class EvaluationFailed(EvaluatorError):
     """Raised when the evaluation pipeline fails."""
+
+
+class ValidationError(EvaluatorError):
+    """Raised when the evaluation request itself is invalid."""

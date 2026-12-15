@@ -70,6 +70,8 @@ class SensitivityAnalysisRequest(BaseModel):
     output_names: list[str] | None = None
     results_urls: list[str] | None = None
     aggregation: str | None = None
+    repetition_aggregation: str | None = None
+    repetition_percentile: float | None = None
 
 
 class SensitivityAnalysisResponse(BaseModel):
@@ -77,6 +79,7 @@ class SensitivityAnalysisResponse(BaseModel):
     important_parameters: dict[str, list[str]]
     deterministic_indices_csv: str
     stochastic_indices_csv: str
+    aggregated_data_csv: str = ""
 
 
 class MonteCarloFilteringRequest(BaseModel):

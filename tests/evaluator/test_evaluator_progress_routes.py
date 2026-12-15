@@ -55,6 +55,11 @@ def _progress(**overrides: Any) -> EvaluationProgress:
         "best_params": {"x": 0.5},
         "best_value": 0.25,
         "important_parameters": ["x"],
+        "importance_method": "monte_carlo_filtering",
+        "output_column": "out",
+        "aggregation": "mean",
+        "config": {"repetition_aggregation": "percentile"},
+        "problem": {"names": ["x"], "bounds": [[0.0, 1.0]], "output": "out"},
         "ssbo_history": [
             {
                 "iteration": 0,
@@ -86,6 +91,11 @@ class TestProgressEndpoint:
         assert payload["best_params"] == {"x": 0.5}
         assert payload["best_value"] == 0.25
         assert payload["important_parameters"] == ["x"]
+        assert payload["importance_method"] == "monte_carlo_filtering"
+        assert payload["output_column"] == "out"
+        assert payload["aggregation"] == "mean"
+        assert payload["config"] == {"repetition_aggregation": "percentile"}
+        assert payload["problem"]["bounds"] == [[0.0, 1.0]]
         assert payload["ssbo_history"][0]["new_point"] == [0.1]
         assert payload["jobs_submitted"] == 13
         assert payload["jobs_by_stage"] == {"sensitivity": 1, "ssbo": 12}
@@ -99,6 +109,11 @@ class TestProgressEndpoint:
                     best_value=None,
                     best_params=None,
                     important_parameters=None,
+                    importance_method=None,
+                    output_column=None,
+                    aggregation=None,
+                    config=None,
+                    problem=None,
                     ssbo_history=[],
                     jobs_submitted=0,
                     jobs_by_stage={},
@@ -109,6 +124,10 @@ class TestProgressEndpoint:
         payload = response.json()
         assert payload["stage"] is None
         assert payload["best_value"] is None
+        assert payload["output_column"] is None
+        assert payload["aggregation"] is None
+        assert payload["config"] is None
+        assert payload["problem"] is None
         assert payload["ssbo_history"] == []
         assert payload["jobs_by_stage"] == {}
 

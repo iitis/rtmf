@@ -5,7 +5,7 @@ from itertools import product
 from numbers import Real
 
 import numpy as np
-from SALib.sample import saltelli
+from SALib.sample import sobol
 
 from services.matrix_generation.core.dto import (
     GenerateLinearCombinationsRequest,
@@ -109,7 +109,11 @@ class MatrixGenerationService(MatrixGenerationPort):
             raise InvalidMatrixGenerationRequest("no matrix rows were generated")
 
         matrix_text = _build_matrix_text(request.repetitions, deduped_rows)
-        return self._upload_generated_matrix(matrix_id=request.matrix_id, matrix_text=matrix_text)
+        return self._upload_generated_matrix(
+            matrix_id=request.matrix_id,
+            matrix_text=matrix_text,
+            matrix_rows=len(deduped_rows),
+        )
 
     def generate_sensitivity_analysis(
         self,
@@ -132,7 +136,7 @@ class MatrixGenerationService(MatrixGenerationPort):
         }
 
         try:
-            sampled_values = saltelli.sample(
+            sampled_values = sobol.sample(
                 problem,
                 request.sample_size,
                 calc_second_order=request.calc_second_order,
@@ -146,7 +150,11 @@ class MatrixGenerationService(MatrixGenerationPort):
             sampled_values=sampled_values,
             round_to_int=request.round_to_int,
         )
-        return self._upload_generated_matrix(matrix_id=request.matrix_id, matrix_text=matrix_text)
+        return self._upload_generated_matrix(
+            matrix_id=request.matrix_id,
+            matrix_text=matrix_text,
+            matrix_rows=len(sampled_values),
+        )
 
     def generate_satelli_matrix_combinations(
         self,
@@ -194,7 +202,7 @@ class MatrixGenerationService(MatrixGenerationPort):
         if not sweep_params:
             fixed_row = " ".join(serialized_fixed_params[name] for name in parameter_order)
             matrix_text = _build_matrix_text(request.repetitions, [fixed_row])
-            return self._upload_generated_matrix(matrix_id=request.matrix_id, matrix_text=matrix_text)
+            return self._upload_generated_matrix(matrix_id=request.matrix_id, matrix_text=matrix_text, matrix_rows=1)
 
         sweep_names = list(sweep_params)
         sweep_values = {
@@ -217,19 +225,12 @@ class MatrixGenerationService(MatrixGenerationPort):
         calc_second_order = False
 
         try:
-            if request.seed is not None:
-                sampled_values = saltelli.sample(
-                    problem,
-                    request.sample_size,
-                    calc_second_order=calc_second_order,
-                    seed=request.seed,
-                )
-            else:
-                sampled_values = saltelli.sample(
-                    problem,
-                    request.sample_size,
-                    calc_second_order=calc_second_order,
-                )
+            sampled_values = sobol.sample(
+                problem,
+                request.sample_size,
+                calc_second_order=calc_second_order,
+                seed=request.seed,
+            )
         except Exception as error:
             raise SatelliCombinationsGenerationFailed(
                 f"satelli matrix combination generation failed: {error}"
@@ -255,7 +256,11 @@ class MatrixGenerationService(MatrixGenerationPort):
             raise InvalidMatrixGenerationRequest("no matrix rows were generated")
 
         matrix_text = _build_matrix_text(request.repetitions, rows)
-        return self._upload_generated_matrix(matrix_id=request.matrix_id, matrix_text=matrix_text)
+        return self._upload_generated_matrix(
+            matrix_id=request.matrix_id,
+            matrix_text=matrix_text,
+            matrix_rows=len(rows),
+        )
 
     def upload_matrix(
         self,
@@ -267,6 +272,7 @@ class MatrixGenerationService(MatrixGenerationPort):
         return self._upload_generated_matrix(
             matrix_id=request.matrix_id,
             matrix_text=request.matrix_text,
+            matrix_rows=_count_matrix_rows(request.matrix_text),
         )
 
     def _upload_generated_matrix(
@@ -274,6 +280,7 @@ class MatrixGenerationService(MatrixGenerationPort):
         *,
         matrix_id: str,
         matrix_text: str,
+        matrix_rows: int,
     ) -> GeneratedMatrixFile:
         matrix_key = _build_matrix_object_key(
             output_prefix=self._matrix_output_prefix,
@@ -290,7 +297,12 @@ class MatrixGenerationService(MatrixGenerationPort):
         except Exception as error:
             raise MatrixUploadFailed("matrix upload failed") from error
 
-        return GeneratedMatrixFile(matrix_url=upload_result.url)
+        return GeneratedMatrixFile(matrix_url=upload_result.url, matrix_rows=matrix_rows)
+
+
+def _count_matrix_rows(matrix_text: str) -> int:
+    rows = [line for line in matrix_text.splitlines() if line.strip()]
+    return max(0, len(rows) - 1)
 
 
 def _serialize_value(parameter_type: str, value: object, *, parameter_name: str) -> str:

@@ -581,6 +581,7 @@ class SensitivityAnalysisResult:
     important_parameters: dict[str, list[str]]
     deterministic_indices_csv: str
     stochastic_indices_csv: str
+    aggregated_data_csv: str = ""
 
 
 @dataclass(frozen=True)
@@ -638,6 +639,7 @@ class SensitivityAnalysisParameter:
 @dataclass(frozen=True, slots=True)
 class GeneratedMatrixFile:
     matrix_url: str
+    matrix_rows: int = 0
 
 
 @dataclass(frozen=True)
@@ -665,6 +667,11 @@ class EvaluationProgress:
     best_params: dict[str, Any] | None = None
     best_value: float | None = None
     important_parameters: list[str] | None = None
+    importance_method: str | None = None
+    output_column: str | None = None
+    aggregation: str | None = None
+    config: dict[str, Any] | None = None
+    problem: dict[str, Any] | None = None
     ssbo_history: list[dict] = field(default_factory=list)
     jobs_submitted: int = 0
     jobs_by_stage: dict[str, int] = field(default_factory=dict)
@@ -688,6 +695,24 @@ class GetEvaluationDetailsResult:
     convergence_visualization: EvaluationVisualization | None = None
     exploration_visualization: EvaluationVisualization | None = None
     progress: EvaluationProgress | None = None
+
+
+@dataclass(frozen=True)
+class EvaluationJobEntry:
+    """One Slurm job submitted by an evaluation."""
+
+    job_id: str
+    stage: str
+    iteration: int
+    status: str
+    created_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class GetEvaluationJobsResult:
+    evaluation_id: str
+    status: str
+    jobs: list[EvaluationJobEntry]
 
 
 class EvaluationVisualizationState(str, Enum):

@@ -94,10 +94,25 @@ def parse_evaluation_progress(payload: Any) -> EvaluationProgress:
         best_params=payload.get("best_params"),
         best_value=_parse_float(payload.get("best_value")),
         important_parameters=payload.get("important_parameters"),
+        importance_method=payload.get("importance_method"),
+        output_column=payload.get("output_column"),
+        aggregation=payload.get("aggregation"),
+        config=_parse_optional_dict(payload.get("config"), field_name="config"),
+        problem=_parse_optional_dict(payload.get("problem"), field_name="problem"),
         ssbo_history=history,
         jobs_submitted=_parse_int(payload.get("jobs_submitted")),
         jobs_by_stage={str(k): _parse_int(v) for k, v in jobs_by_stage.items()},
     )
+
+
+def _parse_optional_dict(value: Any, *, field_name: str) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ExternalServiceError(
+            f"Evaluator service progress payload has invalid {field_name} field"
+        )
+    return value
 
 
 def _parse_int(value: Any) -> int:

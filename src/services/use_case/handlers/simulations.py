@@ -91,11 +91,13 @@ def handle_schedule_simulation_run(
 
         simulator_uri = f"docker://{record.bin_url}"
 
+        combinations = generated_matrix.matrix_rows or combinations
+
         return scheduler.submit_simulation_batch(
             simulator_uri=simulator_uri,
             matrix_uri=generated_matrix.matrix_url,
             combinations=combinations,
-            simulator_id=message.simulator_id
+            simulator_id=message.simulator_id,
         )
     except Exception as exc:  # noqa: BLE001
         _raise_if_auth_failure(

@@ -52,7 +52,10 @@ the simulator/cluster integration.
    builds an image from a compatible worker base, pushes it to the configured
    registry, and the repository records metadata in PostgreSQL.
 3. Scheduling generates/uploads a parameter matrix and asks the scheduler to
-   submit a Slurm job array. The scheduler assigns the job identity through Slurm.
+   submit a Slurm job array. The matrix header carries the number of repetitions
+   and every remaining line is a unique parameter combination; the simulator
+   produces all realizations of its row inside one sub-job. The scheduler assigns
+   the job identity through Slurm.
 4. Compute nodes run the simulator image with Apptainer, then write result
    artifacts and records to object storage/PostgreSQL.
 5. Analysis and visualization services prepare the results shown in the browser.

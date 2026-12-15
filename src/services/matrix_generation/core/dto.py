@@ -48,6 +48,7 @@ class UploadMatrixRequest:
 @dataclass(frozen=True, slots=True)
 class GeneratedMatrixFile:
     matrix_url: str
+    matrix_rows: int = 0
 
 @dataclass(frozen=True)
 class UploadResult:

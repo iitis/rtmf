@@ -340,6 +340,8 @@ class AnalyticsServiceController(AnalyticsPort):
         output_names: list[str] | None = None,
         results_urls: list[str] | None = None,
         aggregation: str | None = None,
+        repetition_aggregation: str | None = None,
+        repetition_percentile: float | None = None,
     ) -> SensitivityAnalysisResult:
         if (csv_data is None) == (results_urls is None):
             raise ValueError("Provide exactly one of csv_data or results_urls")
@@ -367,6 +369,8 @@ class AnalyticsServiceController(AnalyticsPort):
             problem=problem,
             n_real=n_real,
             output_names=output_names,
+            repetition_aggregation=repetition_aggregation,
+            repetition_percentile=repetition_percentile,
         )
 
     def analyze_monte_carlo_filtering(

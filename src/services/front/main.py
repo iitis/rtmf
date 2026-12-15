@@ -74,6 +74,7 @@ from services.front.endpoints.evaluations.evaluations import (
     evaluation_submit,
     evaluation_queue,
     evaluation_details,
+    evaluation_monitor,
 )
 from use_case_contracts.errors import (
     AuthenticationError,
@@ -397,7 +398,7 @@ def onSimulationMonitor():
                 ),
                 "success": evaluation.success,
                 "link": url_for(
-                    "onEvaluationDetails", evaluation_id=evaluation.evaluation_id
+                    "onEvaluationMonitor", evaluation_id=evaluation.evaluation_id
                 ),
             }
             if evaluation.progress is not None:
@@ -642,6 +643,11 @@ def onEvaluationQueue():
 @app.get("/evaluations/<evaluation_id>")
 def onEvaluationDetails(evaluation_id):
     return evaluation_details(evaluation_id)
+
+
+@app.get("/evaluations/<evaluation_id>/monitor")
+def onEvaluationMonitor(evaluation_id):
+    return evaluation_monitor(evaluation_id)
 
 
 def _summarize_group_status(jobs):
