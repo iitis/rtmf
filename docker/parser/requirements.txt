@@ -4,7 +4,7 @@ pydantic==2.6.4
 python-multipart==0.0.20
 joblib
 scipy
-scikit-learn
+scikit-learn==1.7.2
 dependency-injector
 pandas
 numpy

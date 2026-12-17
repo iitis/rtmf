@@ -24,7 +24,7 @@ dependencies = [
     "python-multipart==0.0.20",
     "requests",
     "SALib",
-    "scikit-learn",
+    "scikit-learn==1.7.2",
     "scipy",
     "sysidentpy",
     "uvicorn",
