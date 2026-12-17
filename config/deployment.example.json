@@ -11,6 +11,11 @@
       "absolute_timeout_seconds": 28800
     }
   },
+  "features": {
+    "evaluator": {
+      "enabled": false
+    }
+  },
   "resources": {
     "aistor": {
       "endpoint": "storage.example:9000",
@@ -84,6 +89,9 @@
   "runtime": {
     "services": {
       "front": {
+        "features": {
+          "$ref": "#/features"
+        },
         "rest": {
           "$ref": "#/defaults/rest",
           "debug": false

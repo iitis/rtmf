@@ -92,6 +92,26 @@ def create_app():
 app = create_app()
 
 
+_EVALUATION_ENDPOINTS = frozenset({
+    "onEvaluationRun",
+    "onEvaluationRunSubmit",
+    "onEvaluationModelParams",
+    "onEvaluationQueue",
+    "onEvaluationDetails",
+})
+
+
+def _evaluation_enabled() -> bool:
+    enabled = app.config.get("EVALUATION_ENABLED", False)
+    return enabled if type(enabled) is bool else False
+
+
+@app.before_request
+def requireEvaluationAvailable():
+    if not _evaluation_enabled() and request.endpoint in _EVALUATION_ENDPOINTS:
+        abort(404)
+
+
 @app.before_request
 def requireAuthenticatedSession():
     if not app.config.get("AUTH_ENFORCED", False):
@@ -112,12 +132,16 @@ def injectSidebarNavigation():
 
 def _sidebar_groups_for_current_request():
     if not app.config.get("AUTH_ENFORCED", False):
-        return visible_sidebar_groups(all_sidebar_permissions())
-    usecases = app.extensions.get("usecases")
-    if usecases is None:
-        return ()
-    context = usecases.handle(GetCurrentSessionContext())
-    return visible_sidebar_groups(frozenset(context.permissions))
+        groups = visible_sidebar_groups(all_sidebar_permissions())
+    else:
+        usecases = app.extensions.get("usecases")
+        if usecases is None:
+            return ()
+        context = usecases.handle(GetCurrentSessionContext())
+        groups = visible_sidebar_groups(frozenset(context.permissions))
+    if _evaluation_enabled():
+        return groups
+    return tuple(group for group in groups if group.key != "evaluation")
 
 
 @app.route("/")
@@ -385,7 +409,9 @@ def onSimulationMonitor():
         # An evaluation submits one Slurm job per SSBO point; those individual
         # jobs are already filtered out of the simulation list above, so the
         # evaluation appears once as a synthetic parent.
-        for evaluation in entries.evaluations if entries else []:
+        for evaluation in (
+            entries.evaluations if entries and _evaluation_enabled() else []
+        ):
             name = f"Evaluation {evaluation.evaluation_id}"
             if evaluation.model_name:
                 name = f"{name} - {evaluation.model_name}"
@@ -512,6 +538,7 @@ def onSimulationVisualization():
             flash(str(exc), "warning")
             _page = None
         if _page is not None:
+            show_evaluations = _evaluation_enabled()
             jobs = [
                 {
                     "uuid": job.job_id,
@@ -521,6 +548,7 @@ def onSimulationVisualization():
                     "link": url_for("onSimulationGroupVisualize", job_id=job.job_id),
                 }
                 for job in _page.jobs
+                if show_evaluations or job.kind != "evaluation"
             ]
             total = _page.total
             total_pages = _compute_total_pages(total, per_page)

@@ -16,6 +16,16 @@ def load_front_config() -> providers.Configuration:
     return config
 
 
+def _evaluation_enabled(config) -> bool:
+    try:
+        enabled = config.features.evaluator.enabled()
+    except Exception:
+        return False
+    if type(enabled) is not bool:
+        raise RuntimeError("features.evaluator.enabled must be a boolean")
+    return enabled
+
+
 def build_front_app(front_config=None):
     front_config = front_config or load_front_config()
     app = front_main.app
@@ -31,6 +41,7 @@ def build_front_app(front_config=None):
 
 
 def _apply_flask_config(app, config) -> None:
+    app.config["EVALUATION_ENABLED"] = _evaluation_enabled(config)
     cookie_name = config.authentication.session.cookie_name()
     secure_cookie = config.authentication.session.secure_cookie.as_(bool)()
     if cookie_name.startswith("__Host-") and not secure_cookie:
