@@ -13,6 +13,7 @@ dependencies = [
     "Flask",
     "httpx",
     "joblib",
+    "lightgbm",
     "PyJWT[crypto]",
     "cryptography",
     "minio",
