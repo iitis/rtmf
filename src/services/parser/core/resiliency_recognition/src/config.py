@@ -6,7 +6,7 @@ MEDIAN_FILTER_WINDOW = 5
 STANDARDIZATION_MODE = 'global'
 
 # Model Configuration
-MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "RF_model_v1.pkl"
+MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "trained_model_lgbm.pkl"
 
 # File and Column Names
 METRIC_COLUMN = "metric"
