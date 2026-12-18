@@ -28,6 +28,9 @@ _METRIC_FIELDS = {
     "shock_drop_pct_ref_baseline",
     "shock_stage_avg",
     "shock_stage_std",
+    "Lambda",
+    "RL",
+    "Rt",
 }
 
 

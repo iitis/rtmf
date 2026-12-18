@@ -268,6 +268,9 @@ class DisasterStageMetrics:
     shock_drop_pct_ref_baseline: float | None = None
     shock_stage_avg: float | None = None
     shock_stage_std: float | None = None
+    Lambda: float | None = None
+    RL: float | None = None
+    Rt: float | None = None
 
 
 @dataclass(frozen=True)
