@@ -15,7 +15,7 @@
     —
   {%- endif -%}
 {%- endmacro %}
-<div class="container py-4">
+<div class="container py-4" data-role="refresh-region">
   {% set mcf_polling = visualization_mode == "mcf" %}
   {% set plot_pending = result and (not result.plot_html or (result.scatter_plot_id is defined and result.scatter_plot_id and not result.scatter_plot_html and result.scatter_plot_status != 'error')) %}
 
@@ -190,7 +190,7 @@
 
     <div class="col-lg-8">
       <div class="card h-100">
-        <div class="card-body" data-role="refresh-region">
+        <div class="card-body">
           <h2 class="h5 mb-3">Plot</h2>
           {% if result and result.plot_html %}
             <div class="border rounded p-3 bg-white">

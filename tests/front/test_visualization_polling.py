@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from services.front.main import app
-from use_case_contracts.dtos import JobVisualizationResult
+from use_case_contracts.dtos import DisasterStageMetrics, JobVisualizationResult
 from use_case_contracts.messages import (
     VisualizeDisasterStages,
     VisualizeJob,
@@ -128,6 +128,32 @@ def test_parser_plot_polls_in_place_while_pending() -> None:
     assert 'data-poll-mode="page-content"' in body
     assert "visualization_polling.js" in body
     assert 'class="mcf-plot-target"' not in body
+
+
+def test_parser_disaster_stage_metrics_are_inside_refreshed_region() -> None:
+    usecases = _FakeUseCases(
+        result=JobVisualizationResult(
+            plot_type="Line",
+            plot_html=None,
+            waiting_message="Plot is being generated.",
+            disaster_stage_metrics=DisasterStageMetrics(
+                shock_time_in_steps=3,
+                recovery_time_in_steps=7,
+            ),
+        )
+    )
+    with _installed(usecases):
+        response = app.test_client().get(
+            "/simulation-groups/job-1/plot"
+            "?plot=1&mode=parser&series_0_x=A&series_0_y=outcome&series_0_stat=mean"
+        )
+
+    body = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert body.count('data-role="refresh-region"') == 1
+    assert body.index('data-role="refresh-region"') < body.index("Disaster-stage metrics")
+    assert "3 steps" in body
+    assert 'data-poll-mode="page-content"' in body
 
 
 def test_batch_plot_polls_in_place_while_pending() -> None:
