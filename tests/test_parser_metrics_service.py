@@ -45,9 +45,9 @@ def test_calculate_metrics_computes_lambda_rl_and_rt_with_normal_baseline() -> N
         }
     )
     phases = [
-        [0, 1, "Normal"],
-        [2, 4, "Shock"],
-        [5, 6, "Recovery"],
+        [0, 1, "Plan"],
+        [2, 4, "Absorb"],
+        [5, 6, "Recover"],
     ]
 
     result = MetricsService().calculate_metrics(df, phases)
@@ -69,9 +69,9 @@ def test_calculate_metrics_uses_explicit_baseline_for_rl_and_rt() -> None:
         }
     )
     phases = [
-        [0, 0, "Normal"],
-        [1, 2, "Shock"],
-        [3, 3, "Normal"],
+        [0, 0, "Plan"],
+        [1, 2, "Absorb"],
+        [3, 3, "Plan"],
     ]
 
     # Segment [1..2]: t in [1.0, 2.0], duration = 1.0, curve area = 5.0
@@ -92,10 +92,10 @@ def test_calculate_metrics_handles_multiple_affected_segments() -> None:
         }
     )
     phases = [
-        [0, 0, "Normal"],
-        [1, 2, "Shock"],
-        [3, 3, "Normal"],
-        [4, 5, "Shock"],
+        [0, 0, "Plan"],
+        [1, 2, "Absorb"],
+        [3, 3, "Plan"],
+        [4, 5, "Absorb"],
     ]
 
     # Normal mean = 10.0, Shock mean = (4+4+6+6)/4 = 5.0 -> Lambda = 5.0
@@ -111,7 +111,7 @@ def test_calculate_metrics_handles_multiple_affected_segments() -> None:
 
 def test_calculate_metrics_returns_none_when_required_phases_missing() -> None:
     df = pd.DataFrame({"time": [0.0, 1.0, 2.0], "metric": [1.0, 1.0, 1.0]})
-    phases = [[0, 2, "Normal"]]
+    phases = [[0, 2, "Plan"]]
 
     result = MetricsService().calculate_metrics(df, phases)
 
@@ -128,9 +128,9 @@ def test_calculate_metrics_rounds_lambda_rl_and_rt_to_two_decimals() -> None:
         }
     )
     phases = [
-        [0, 0, "Normal"],
-        [1, 2, "Shock"],
-        [3, 3, "Normal"],
+        [0, 0, "Plan"],
+        [1, 2, "Absorb"],
+        [3, 3, "Plan"],
     ]
 
     result = MetricsService().calculate_metrics(df, phases)
@@ -142,7 +142,7 @@ def test_calculate_metrics_rounds_lambda_rl_and_rt_to_two_decimals() -> None:
 
 def test_parser_response_schema_preserves_lambda_rl_and_rt() -> None:
     response = PhasesResponse(
-        phases=[(0, 1, "Normal"), (2, 4, "Shock"), (5, 6, "Recovery")],
+        phases=[(0, 1, "Plan"), (2, 4, "Absorb"), (5, 6, "Recover")],
         metrics=Metrics(
             recovery_time_in_steps=2,
             shock_time_in_steps=3,

@@ -91,18 +91,18 @@ class FakeParser(ParserPort):
 
         stages = []
         if first_failure_start > total_start:
-            stages.append(("normal", total_start, first_failure_start))
+            stages.append(("Plan", total_start, first_failure_start))
         for fs, fe in failure_regions:
-            stages.append(("failure", fs, fe))
+            stages.append(("Absorb", fs, fe))
         if last_failure_end < total_end:
-            stages.append(("recovery", last_failure_end, total_end))
+            stages.append(("Recover", last_failure_end, total_end))
 
         return stages
 
 
 def _default_stages() -> list[tuple[str, float, float]]:
     return [
-        ("normal", 0.0, 15.0),
-        ("failure", 15.0, 35.0),
-        ("recovery", 35.0, 50.0),
+        ("Plan", 0.0, 15.0),
+        ("Absorb", 15.0, 35.0),
+        ("Recover", 35.0, 50.0),
     ]

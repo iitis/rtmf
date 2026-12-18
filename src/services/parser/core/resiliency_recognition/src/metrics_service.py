@@ -4,6 +4,10 @@ import config
 
 _trapezoid = getattr(np, "trapezoid", None) or getattr(np, "trapz")
 
+_PLAN_LABELS = ("Plan", "Normal")
+_ABSORB_LABELS = ("Absorb", "Shock")
+_RECOVER_LABELS = ("Recover", "Recovery")
+
 class MetricsService:
     def calculate_metrics(self, df: pd.DataFrame, phases: list, baseline: float = None) -> dict:
         """
@@ -39,40 +43,40 @@ class MetricsService:
 
     def _calculate_recovery_time(self, phases: list) -> int:
         """
-        Calculates recovery_time as the duration of the longest Recovery phase.
+        Calculates recovery_time as the duration of the longest Recover phase.
         This serves as a noise-resistant filter.
         """
-        recovery_durations = [p[1] - p[0] + 1 for p in phases if p[2] == "Recovery"]
+        recovery_durations = [p[1] - p[0] + 1 for p in phases if p[2] in _RECOVER_LABELS]
         if not recovery_durations:
             return 0
         return int(max(recovery_durations))
 
     def _calculate_shock_time(self, phases: list) -> int:
         """
-        Calculates time_of_shock as the duration of the longest Shock phase.
+        Calculates time_of_shock as the duration of the longest Absorb phase.
         This serves as a noise-resistant filter.
         """
-        shock_durations = [p[1] - p[0] + 1 for p in phases if p[2] == "Shock"]
+        shock_durations = [p[1] - p[0] + 1 for p in phases if p[2] in _ABSORB_LABELS]
         if not shock_durations:
             return 0
         return int(max(shock_durations))
 
     def _calculate_shock_metrics(self, metric_values: np.ndarray, phases: list, baseline: float = None) -> dict:
         """
-        Calculates metrics for the longest Shock phase:
+        Calculates metrics for the longest Absorb phase:
         - Average metric value during the phase.
         - Standard deviation of metric value during the phase.
-        - Drop percentage relative to the immediately preceding Normal phase.
+        - Drop percentage relative to the immediately preceding Plan phase.
         - Drop percentage relative to the provided baseline (if any).
         """
         metrics = {}
         
-        # Find all Shock phases and their indices
-        shock_indices = [i for i, p in enumerate(phases) if p[2] == "Shock"]
+        # Find all Absorb phases and their indices
+        shock_indices = [i for i, p in enumerate(phases) if p[2] in _ABSORB_LABELS]
         if not shock_indices:
             return metrics
             
-        # Find the longest Shock phase
+        # Find the longest Absorb phase
         longest_shock_idx = -1
         max_duration = -1
         
@@ -91,10 +95,10 @@ class MetricsService:
         avg_shock_val = np.mean(shock_values)
         std_shock_val = np.std(shock_values)
         
-        # 1. Drop relative to preceding Normal
+        # 1. Drop relative to preceding Plan phase
         if longest_shock_idx > 0:
             prev_phase = phases[longest_shock_idx - 1]
-            if prev_phase[2] == "Normal":
+            if prev_phase[2] in _PLAN_LABELS:
                 normal_values = metric_values[prev_phase[0]:prev_phase[1]+1]
                 avg_normal = np.mean(normal_values)
                 if avg_normal > 0:
@@ -117,7 +121,7 @@ class MetricsService:
         normal_slices = [
             metric_values[start:end + 1]
             for start, end, label in phases
-            if label == "Normal"
+            if label in _PLAN_LABELS
         ]
         if not normal_slices:
             return None
@@ -136,12 +140,12 @@ class MetricsService:
 
     def _collect_affected_segments(self, phases: list) -> list[tuple[int, int]]:
         """
-        Merges adjacent Shock (class 2) and Recovery (class 3) phases into
+        Merges adjacent Absorb (class 2) and Recover (class 3) phases into
         continuous [start, end] index segments so phase boundaries are preserved.
         """
         segments: list[tuple[int, int]] = []
         for start, end, label in phases:
-            if label not in ("Shock", "Recovery"):
+            if label not in (*_ABSORB_LABELS, *_RECOVER_LABELS):
                 continue
             if segments and start <= segments[-1][1] + 1:
                 segments[-1] = (segments[-1][0], max(segments[-1][1], int(end)))
@@ -152,13 +156,13 @@ class MetricsService:
     def _calculate_lambda(self, metric_values: np.ndarray, phases: list) -> float | None:
         """
         Calculates Lambda as the difference between the mean of measurements
-        in Normal phases (class 1) and the mean of measurements in Shock phases (class 2).
+        in Plan phases (class 1) and the mean of measurements in Absorb phases (class 2).
         """
         normal_mean = self._calculate_normal_mean(metric_values, phases)
         shock_slices = [
             metric_values[start:end + 1]
             for start, end, label in phases
-            if label == "Shock"
+            if label in _ABSORB_LABELS
         ]
 
         if normal_mean is None or not shock_slices:
@@ -277,14 +281,14 @@ class MetricsService:
         return durations
 
     def _calculate_baseline_value(self, metric_values: np.ndarray, phases: list) -> float:
-        normal_phases = [p for p in phases if p[2] == "Normal"]
+        normal_phases = [p for p in phases if p[2] in _PLAN_LABELS]
         if normal_phases:
             first_normal = normal_phases[0]
             return float(np.mean(metric_values[first_normal[0]:first_normal[1]+1]))
         return None
 
     def _calculate_min_value_during_shock(self, metric_values: np.ndarray, phases: list) -> float:
-        shock_phases = [p for p in phases if p[2] == "Shock"]
+        shock_phases = [p for p in phases if p[2] in _ABSORB_LABELS]
         if shock_phases:
             all_shock_values = []
             for start, end, _ in shock_phases:
@@ -293,7 +297,7 @@ class MetricsService:
         return None
 
     def _calculate_average_recovery_speed(self, metric_values: np.ndarray, phases: list) -> float:
-        recovery_phases = [p for p in phases if p[2] == "Recovery"]
+        recovery_phases = [p for p in phases if p[2] in _RECOVER_LABELS]
         speeds = []
         for start, end, _ in recovery_phases:
             s_val = metric_values[start]
@@ -306,14 +310,14 @@ class MetricsService:
     def _calculate_resilience_loss(self, metric_values: np.ndarray, phases: list, baseline_val: float) -> dict:
         if baseline_val is None:
             return {}
-        shock_indices = [i for i, p in enumerate(phases) if p[2] == "Shock"]
+        shock_indices = [i for i, p in enumerate(phases) if p[2] in _ABSORB_LABELS]
         if not shock_indices:
             return {}
         first_shock_phase_idx = shock_indices[0]
         start_affected = phases[first_shock_phase_idx][0]
         end_affected = phases[-1][1]
         for i in range(first_shock_phase_idx + 1, len(phases)):
-            if phases[i][2] == "Normal":
+            if phases[i][2] in _PLAN_LABELS:
                 end_affected = phases[i][0] - 1
                 break
         affected_values = metric_values[start_affected:end_affected+1]

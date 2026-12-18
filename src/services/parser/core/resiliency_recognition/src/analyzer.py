@@ -54,7 +54,7 @@ class ResiliencyAnalyzer:
         return medfilt(predictions, kernel_size=k)
 
     def _postprocessing(self, predictions: np.ndarray) -> np.ndarray:
-        """State Machine Logic (Normal -> Shock -> Recovery -> Normal)."""
+        """State Machine Logic (Plan -> Absorb -> Recover -> Plan)."""
         if len(predictions) == 0:
             return predictions
 
@@ -64,16 +64,16 @@ class ResiliencyAnalyzer:
         for pred in predictions:
             next_state = current_state
             
-            # State 1: Normal
+            # State 1: Plan
             if current_state == 1.0:
                 if pred == 2.0: next_state = 2.0
             
-            # State 2: Shock (Failure/Drop)
+            # State 2: Absorb (Failure/Drop)
             elif current_state == 2.0:
                 if pred == 3.0: next_state = 3.0 
                 elif pred == 1.0: next_state = 1.0 # Short-circuit
                 
-            # State 3: Recovery (Rise)
+            # State 3: Recover (Rise)
             elif current_state == 3.0:
                 if pred == 1.0: next_state = 1.0 
                 elif pred == 2.0: next_state = 2.0 # Relapse
@@ -93,7 +93,7 @@ class ResiliencyAnalyzer:
         # Start from 0 to cover the initial window period
         start_idx = 0 
         
-        label_map = {1.0: "Normal", 2.0: "Shock", 3.0: "Recovery"}
+        label_map = {1.0: "Plan", 2.0: "Absorb", 3.0: "Recover"}
 
         for i in range(1, len(predictions)):
             if predictions[i] != current_label:
