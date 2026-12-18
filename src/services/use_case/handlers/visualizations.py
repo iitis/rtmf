@@ -779,10 +779,13 @@ def _parser_data_to_plot_lines(parserData: list[tuple[str, float, float]]) -> li
 
 def _parser_data_to_areas(parserData: list[tuple[str, float, float]]) -> list[PlotArea]:
     stage_name_to_color = {
+        'plan': 'green',
+        'absorb': 'red',
+        'recover': 'yellow',
         'normal': 'green',
         'shock': 'red',
         'recovery': 'yellow',
-        'post-failure': 'green'
+        'post-failure': 'green',
     }
     areas = []
     for disaster_stage_tuple in parserData:

@@ -115,7 +115,7 @@ def test_parser_rest_response_accepts_missing_phases_as_not_ready_data() -> None
 def test_parser_rest_response_ignores_unknown_extra_metrics() -> None:
     payload = _parse_recognition_result(
         {
-            "phases": [[0, 1, "Normal"], [2, 4, "Shock"], [5, 6, "Recovery"]],
+            "phases": [[0, 1, "Plan"], [2, 4, "Absorb"], [5, 6, "Recover"]],
             "metrics": {
                 "recovery_time_in_steps": 2,
                 "shock_time_in_steps": 3,
@@ -167,6 +167,20 @@ def test_parser_rest_response_accepts_partially_missing_metric_fields() -> None:
     assert payload.metrics["Lambda"] is None
     assert payload.metrics["RL"] is None
     assert payload.metrics["Rt"] is None
+
+
+def test_visualization_maps_plan_absorb_recover_stages_to_plot_areas() -> None:
+    from services.use_case.handlers.visualizations import _parser_data_to_areas
+
+    areas = _parser_data_to_areas(
+        [("Plan", 0.0, 10.0), ("Absorb", 10.0, 20.0), ("Recover", 20.0, 30.0)]
+    )
+
+    assert [(a.begin, a.end, a.color) for a in areas] == [
+        (0.0, 10.0, "green"),
+        (10.0, 20.0, "red"),
+        (20.0, 30.0, "yellow"),
+    ]
 
 
 def test_disaster_stage_metrics_reach_visualization_result() -> None:
