@@ -784,7 +784,6 @@ def _parser_data_to_areas(parserData: list[tuple[str, float, float]]) -> list[Pl
         'recover': 'yellow',
         'normal': 'green',
         'shock': 'red',
-        'recovery': 'yellow',
         'post-failure': 'green',
     }
     areas = []
