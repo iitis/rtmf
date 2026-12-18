@@ -7,11 +7,6 @@
   },
   "services": {
     "front": {
-      "features": {
-        "evaluator": {
-          "enabled": false
-        }
-      },
       "rest": {
         "host": "127.0.0.1",
         "port": 5000,
