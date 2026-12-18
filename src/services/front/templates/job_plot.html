@@ -170,6 +170,18 @@
                 <span>Shock-stage standard deviation</span>
                 <span class="text-muted text-end">{{ metric_value(metrics, "shock_stage_std", "number") }}</span>
               </div>
+              <div class="list-group-item px-0 d-flex justify-content-between gap-3">
+                <span>Lambda</span>
+                <span class="text-muted text-end">{{ metric_value(metrics, "Lambda", "number") }}</span>
+              </div>
+              <div class="list-group-item px-0 d-flex justify-content-between gap-3">
+                <span>RL</span>
+                <span class="text-muted text-end">{{ metric_value(metrics, "RL", "number") }}</span>
+              </div>
+              <div class="list-group-item px-0 d-flex justify-content-between gap-3">
+                <span>Rt</span>
+                <span class="text-muted text-end">{{ metric_value(metrics, "Rt", "number") }}</span>
+              </div>
             </div>
           {% endif %}
         </div>

@@ -2,6 +2,8 @@ import pandas as pd
 import numpy as np
 import config
 
+_trapezoid = getattr(np, "trapezoid", None) or getattr(np, "trapz")
+
 class MetricsService:
     def calculate_metrics(self, df: pd.DataFrame, phases: list, baseline: float = None) -> dict:
         """
@@ -23,6 +25,15 @@ class MetricsService:
         # 3. Shock drop and stage metrics for the longest Shock phase
         shock_metrics = self._calculate_shock_metrics(metric_values, phases, baseline)
         metrics.update(shock_metrics)
+
+        # 4. Lambda (mean of Normal measurements minus mean of Shock measurements)
+        metrics["Lambda"] = self._calculate_lambda(metric_values, phases)
+
+        # 5. RL (time-integrated resilience loss across Shock and Recovery phases)
+        metrics["RL"] = self._calculate_rl(df, metric_values, phases, baseline)
+
+        # 6. Rt (time-integrated resilience ratio across Shock and Recovery phases)
+        metrics["Rt"] = self._calculate_rt(df, metric_values, phases, baseline)
         
         return metrics
 
@@ -101,6 +112,157 @@ class MetricsService:
         metrics["shock_stage_std"] = float(std_shock_val)
             
         return metrics
+
+    def _calculate_normal_mean(self, metric_values: np.ndarray, phases: list) -> float | None:
+        normal_slices = [
+            metric_values[start:end + 1]
+            for start, end, label in phases
+            if label == "Normal"
+        ]
+        if not normal_slices:
+            return None
+        normal_values = np.concatenate(normal_slices)
+        if normal_values.size == 0:
+            return None
+        return float(np.mean(normal_values))
+
+    def _extract_time_axis(self, df: pd.DataFrame, length: int) -> np.ndarray:
+        time_cols = [c for c in df.columns if c.lower() == "time"]
+        if time_cols:
+            time_series = pd.to_numeric(df[time_cols[0]], errors="coerce")
+            if not time_series.isna().any() and len(time_series) == length:
+                return time_series.to_numpy(dtype=float)
+        return np.arange(length, dtype=float)
+
+    def _collect_affected_segments(self, phases: list) -> list[tuple[int, int]]:
+        """
+        Merges adjacent Shock (class 2) and Recovery (class 3) phases into
+        continuous [start, end] index segments so phase boundaries are preserved.
+        """
+        segments: list[tuple[int, int]] = []
+        for start, end, label in phases:
+            if label not in ("Shock", "Recovery"):
+                continue
+            if segments and start <= segments[-1][1] + 1:
+                segments[-1] = (segments[-1][0], max(segments[-1][1], int(end)))
+            else:
+                segments.append((int(start), int(end)))
+        return segments
+
+    def _calculate_lambda(self, metric_values: np.ndarray, phases: list) -> float | None:
+        """
+        Calculates Lambda as the difference between the mean of measurements
+        in Normal phases (class 1) and the mean of measurements in Shock phases (class 2).
+        """
+        normal_mean = self._calculate_normal_mean(metric_values, phases)
+        shock_slices = [
+            metric_values[start:end + 1]
+            for start, end, label in phases
+            if label == "Shock"
+        ]
+
+        if normal_mean is None or not shock_slices:
+            return None
+
+        shock_values = np.concatenate(shock_slices)
+        if shock_values.size == 0:
+            return None
+
+        return round(float(normal_mean - np.mean(shock_values)), 2)
+
+    def _resolve_baseline(
+        self,
+        metric_values: np.ndarray,
+        phases: list,
+        baseline: float | None = None,
+    ) -> float | None:
+        if baseline is not None:
+            return float(baseline)
+        return self._calculate_normal_mean(metric_values, phases)
+
+    def _calculate_rl(
+        self,
+        df: pd.DataFrame,
+        metric_values: np.ndarray,
+        phases: list,
+        baseline: float | None = None,
+    ) -> float | None:
+        """
+        Calculates RL (resilience loss area) between baseline and the metric curve
+        across Shock (class 2) and Recovery (class 3) phases using trapezoidal
+        integration over the time axis.
+        """
+        effective_baseline = self._resolve_baseline(metric_values, phases, baseline)
+        if effective_baseline is None:
+            return None
+
+        segments = self._collect_affected_segments(phases)
+        if not segments:
+            return None
+
+        time_axis = self._extract_time_axis(df, len(metric_values))
+        total_loss_area = 0.0
+        total_duration = 0.0
+
+        for start, end in segments:
+            t_seg = time_axis[start:end + 1]
+            y_seg = np.asarray(metric_values[start:end + 1], dtype=float)
+            if len(t_seg) < 2:
+                continue
+            seg_duration = float(t_seg[-1] - t_seg[0])
+            if seg_duration <= 0.0:
+                continue
+            total_duration += seg_duration
+            total_loss_area += float(_trapezoid(np.maximum(0.0, effective_baseline - y_seg), t_seg))
+
+        if total_duration <= 0.0:
+            return None
+
+        return round(float(total_loss_area), 2)
+
+    def _calculate_rt(
+        self,
+        df: pd.DataFrame,
+        metric_values: np.ndarray,
+        phases: list,
+        baseline: float | None = None,
+    ) -> float | None:
+        """
+        Calculates Rt as the ratio of the area under the metric curve across
+        Shock (class 2) and Recovery (class 3) phases to the baseline rectangle
+        area over the same time span using trapezoidal integration.
+        """
+        effective_baseline = self._resolve_baseline(metric_values, phases, baseline)
+        if effective_baseline is None:
+            return None
+
+        segments = self._collect_affected_segments(phases)
+        if not segments:
+            return None
+
+        time_axis = self._extract_time_axis(df, len(metric_values))
+        total_curve_area = 0.0
+        total_duration = 0.0
+
+        for start, end in segments:
+            t_seg = time_axis[start:end + 1]
+            y_seg = np.asarray(metric_values[start:end + 1], dtype=float)
+            if len(t_seg) < 2:
+                continue
+            seg_duration = float(t_seg[-1] - t_seg[0])
+            if seg_duration <= 0.0:
+                continue
+            total_duration += seg_duration
+            total_curve_area += float(_trapezoid(y_seg, t_seg))
+
+        if total_duration <= 0.0:
+            return None
+
+        rectangle_area = effective_baseline * total_duration
+        if rectangle_area <= 0.0:
+            return None
+
+        return round(float(total_curve_area / rectangle_area), 2)
 
     # Helper methods kept for potential future use but not currently in main output
     def _calculate_durations(self, phases: list) -> dict:

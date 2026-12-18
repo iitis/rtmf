@@ -34,6 +34,9 @@ def test_parser_rest_response_maps_complete_metrics_to_contract_dto() -> None:
                     "shock_drop_pct_ref_baseline": 9.876,
                     "shock_stage_avg": 2.25,
                     "shock_stage_std": 0.5,
+                    "Lambda": 1.75,
+                    "RL": 4.5,
+                    "Rt": 0.82,
                 },
             )
         )
@@ -49,6 +52,9 @@ def test_parser_rest_response_maps_complete_metrics_to_contract_dto() -> None:
         shock_drop_pct_ref_baseline=9.876,
         shock_stage_avg=2.25,
         shock_stage_std=0.5,
+        Lambda=1.75,
+        RL=4.5,
+        Rt=0.82,
     )
 
 
@@ -63,6 +69,9 @@ def test_parser_rest_response_preserves_zero_metrics() -> None:
                 "shock_drop_pct_ref_baseline": 0,
                 "shock_stage_avg": 0,
                 "shock_stage_std": 0,
+                "Lambda": 0,
+                "RL": 0,
+                "Rt": 0,
             },
         }
     )
@@ -74,6 +83,9 @@ def test_parser_rest_response_preserves_zero_metrics() -> None:
         "shock_drop_pct_ref_baseline": 0.0,
         "shock_stage_avg": 0.0,
         "shock_stage_std": 0.0,
+        "Lambda": 0.0,
+        "RL": 0.0,
+        "Rt": 0.0,
     }
 
 
@@ -100,6 +112,43 @@ def test_parser_rest_response_accepts_missing_phases_as_not_ready_data() -> None
     assert payload.metrics is None
 
 
+def test_parser_rest_response_ignores_unknown_extra_metrics() -> None:
+    payload = _parse_recognition_result(
+        {
+            "phases": [[0, 1, "Normal"], [2, 4, "Shock"], [5, 6, "Recovery"]],
+            "metrics": {
+                "recovery_time_in_steps": 2,
+                "shock_time_in_steps": 3,
+                "shock_drop_pct_ref_normal": 40.0,
+                "shock_drop_pct_ref_baseline": None,
+                "shock_stage_avg": 6.0,
+                "shock_stage_std": 0.0,
+                "Lambda": 4.0,
+                "RL": 6.0,
+                "Rt": 0.7,
+                "unknown_extra_metric": 123.45,
+            },
+        }
+    )
+
+    assert payload.metrics is not None
+    assert "unknown_extra_metric" not in payload.metrics
+
+    adapter = RestParserAdapter(_Client(payload))
+    result = adapter.get_disaster_stage_recognition("recognition-id")
+    assert result.metrics == DisasterStageMetrics(
+        recovery_time_in_steps=2.0,
+        shock_time_in_steps=3.0,
+        shock_drop_pct_ref_normal=40.0,
+        shock_drop_pct_ref_baseline=None,
+        shock_stage_avg=6.0,
+        shock_stage_std=0.0,
+        Lambda=4.0,
+        RL=6.0,
+        Rt=0.7,
+    )
+
+
 def test_parser_rest_response_accepts_partially_missing_metric_fields() -> None:
     payload = _parse_recognition_result(
         {
@@ -115,6 +164,9 @@ def test_parser_rest_response_accepts_partially_missing_metric_fields() -> None:
     assert payload.metrics["shock_time_in_steps"] == 4.0
     assert payload.metrics["shock_drop_pct_ref_baseline"] == 0.0
     assert payload.metrics["recovery_time_in_steps"] is None
+    assert payload.metrics["Lambda"] is None
+    assert payload.metrics["RL"] is None
+    assert payload.metrics["Rt"] is None
 
 
 def test_disaster_stage_metrics_reach_visualization_result() -> None:
@@ -125,6 +177,9 @@ def test_disaster_stage_metrics_reach_visualization_result() -> None:
         shock_drop_pct_ref_baseline=8.9,
         shock_stage_avg=2.2,
         shock_stage_std=0.4,
+        Lambda=1.5,
+        RL=3.25,
+        Rt=0.81,
     )
 
     result = handle_visualize_disaster_stages(
@@ -226,6 +281,9 @@ def test_parser_metrics_template_formats_units_and_precision() -> None:
             shock_drop_pct_ref_baseline=8.9,
             shock_stage_avg=2.234,
             shock_stage_std=0.456,
+            Lambda=1.234,
+            RL=5.678,
+            Rt=0.812,
         )
     )
 
@@ -236,6 +294,12 @@ def test_parser_metrics_template_formats_units_and_precision() -> None:
     assert "8.90%" in html
     assert "2.23" in html
     assert "0.46" in html
+    assert "<span>Lambda</span>" in html
+    assert "1.23" in html
+    assert "<span>RL</span>" in html
+    assert "5.68" in html
+    assert "<span>Rt</span>" in html
+    assert "0.81" in html
 
 
 def test_parser_metrics_template_formats_zero_values() -> None:
@@ -247,6 +311,9 @@ def test_parser_metrics_template_formats_zero_values() -> None:
             shock_drop_pct_ref_baseline=0,
             shock_stage_avg=0,
             shock_stage_std=0,
+            Lambda=0,
+            RL=0,
+            Rt=0,
         )
     )
 
@@ -267,7 +334,7 @@ def test_parser_metrics_template_renders_missing_values_as_dash() -> None:
 
     assert "4 steps" in html
     assert "0.00%" in html
-    assert html.count("—") >= 4
+    assert html.count("—") >= 7
 
 
 class _Client:
